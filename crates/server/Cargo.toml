@@ -1,0 +1,34 @@
+[package]
+name = "daylimiter-server"
+description = "Serveur web local Daylimiter : UI, REST, SSE et MCP"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "daylimiter"
+path = "src/main.rs"
+
+[dependencies]
+daylimiter-core.workspace = true
+anyhow = "1"
+axum = "0.8"
+chrono.workspace = true
+futures = "0.3"
+rmcp = { version = "3", features = ["server", "macros", "transport-streamable-http-server"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync", "time", "net"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+tokio-util = "0.7"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+http-body-util = "0.1"
+tempfile.workspace = true
+tower = { version = "0.5", features = ["util"] }
+
+[lints]
+workspace = true
