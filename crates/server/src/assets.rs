@@ -5,6 +5,26 @@ use axum::response::{IntoResponse, Response};
 /// Fichiers servis sous `/assets/`, embarqués dans le binaire.
 const ASSETS: &[(&str, &str, &[u8])] = &[
     (
+        "fonts/inter.woff2",
+        "font/woff2",
+        include_bytes!("../assets/fonts/inter.woff2"),
+    ),
+    (
+        "fonts/jetbrains-mono.woff2",
+        "font/woff2",
+        include_bytes!("../assets/fonts/jetbrains-mono.woff2"),
+    ),
+    (
+        "fonts/Inter-OFL.txt",
+        "text/plain; charset=utf-8",
+        include_bytes!("../assets/fonts/Inter-OFL.txt"),
+    ),
+    (
+        "fonts/JetBrainsMono-OFL.txt",
+        "text/plain; charset=utf-8",
+        include_bytes!("../assets/fonts/JetBrainsMono-OFL.txt"),
+    ),
+    (
         "app.js",
         "text/javascript; charset=utf-8",
         include_bytes!("../assets/app.js"),
