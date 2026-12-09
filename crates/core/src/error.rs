@@ -4,12 +4,36 @@ use chrono::NaiveDate;
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
-/// Erreurs de `core`. Les messages sont destinés à un humain comme à un LLM :
+/// Catégorie d'erreur, commune à REST (code HTTP) et MCP.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorKind {
+    InvalidInput,
+    NotFound,
+    ReadOnly,
+    Storage,
+}
+
+impl ErrorKind {
+    /// Code stable exposé aux clients (`{"error": "<code>"}`).
+    pub fn code(self) -> &'static str {
+        match self {
+            ErrorKind::InvalidInput => "invalid_input",
+            ErrorKind::NotFound => "not_found",
+            ErrorKind::ReadOnly => "read_only",
+            ErrorKind::Storage => "storage",
+        }
+    }
+}
+
+/// Erreurs de `core`. Les messages s'adressent à un humain comme à un LLM :
 /// ils disent ce qui ne va pas et, si possible, quoi faire.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("tâche `{0}` introuvable")]
+    #[error("tâche `{0}` introuvable (list_tasks donne les ids du jour)")]
     TaskNotFound(String),
+
+    #[error("aucune donnée pour le {0}")]
+    DayNotFound(NaiveDate),
 
     #[error(
         "la tâche `{id}` appartient au {date} (lecture seule) : seules les tâches du jour ({today}) sont modifiables"
@@ -26,8 +50,8 @@ pub enum Error {
     #[error("titre vide")]
     EmptyTitle,
 
-    #[error("verrou {} non obtenu après {timeout_ms} ms (autre écriture en cours ?)", path.display())]
-    LockTimeout { path: PathBuf, timeout_ms: u128 },
+    #[error("{0}")]
+    InvalidInput(String),
 
     #[error("fichier {} invalide : {reason}", path.display())]
     InvalidFile { path: PathBuf, reason: String },
@@ -35,8 +59,8 @@ pub enum Error {
     #[error("version de fichier {found} non supportée (attendue : {expected})")]
     UnsupportedVersion { found: u32, expected: u32 },
 
-    #[error("dossier de configuration introuvable : définir la variable DAYLIMITER_FILE")]
-    NoConfigDir,
+    #[error("dossier de données introuvable : définir DAYLIMITER_FILE")]
+    NoDataDir,
 
     #[error("E/S sur {} : {source}", path.display())]
     Io {
@@ -47,6 +71,20 @@ pub enum Error {
 }
 
 impl Error {
+    pub fn kind(&self) -> ErrorKind {
+        match self {
+            Error::TaskNotFound(_) | Error::DayNotFound(_) => ErrorKind::NotFound,
+            Error::NotEditable { .. } => ErrorKind::ReadOnly,
+            Error::InvalidPoints(_) | Error::EmptyTitle | Error::InvalidInput(_) => {
+                ErrorKind::InvalidInput
+            }
+            Error::InvalidFile { .. }
+            | Error::UnsupportedVersion { .. }
+            | Error::NoDataDir
+            | Error::Io { .. } => ErrorKind::Storage,
+        }
+    }
+
     pub(crate) fn io(path: impl Into<PathBuf>) -> impl FnOnce(std::io::Error) -> Self {
         let path = path.into();
         move |source| Error::Io { path, source }

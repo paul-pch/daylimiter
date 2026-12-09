@@ -1,8 +1,9 @@
 use chrono::{Days, NaiveDate};
+use serde::Serialize;
 
 use crate::error::{Error, Result};
 use crate::id;
-use crate::model::{DAILY_BUDGET, Data, Day, Task};
+use crate::model::{DAILY_BUDGET, Data, Day, Status, Task};
 
 /// Nombre de jours calendaires conservés, `today` inclus.
 pub const RETENTION_DAYS: u64 = 14;
@@ -77,13 +78,14 @@ pub fn verdict(score: u32) -> Verdict {
 }
 
 /// Tendance sur les jours terminés (tous sauf `today` et au-delà).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct Trend {
     /// Moyenne de `|score - 100|`, arrondie. `None` s'il n'y a aucun jour terminé.
-    pub mean_deviation: Option<u32>,
+    pub avg_gap: Option<u32>,
     /// Jours avec `|score - 100| <= ACCURACY_TOLERANCE`.
-    pub accurate_days: usize,
-    pub total_days: usize,
+    pub on_target: usize,
+    /// Nombre de jours terminés.
+    pub total: usize,
 }
 
 pub fn trend(data: &Data, today: NaiveDate) -> Trend {
@@ -93,20 +95,20 @@ pub fn trend(data: &Data, today: NaiveDate) -> Trend {
         .map(|(_, day)| day.score().abs_diff(DAILY_BUDGET))
         .collect();
 
-    let total_days = deviations.len();
-    let mean_deviation = (total_days > 0).then(|| {
+    let total = deviations.len();
+    let avg_gap = (total > 0).then(|| {
         let sum: u64 = deviations.iter().map(|&d| u64::from(d)).sum();
-        (sum as f64 / total_days as f64).round() as u32
+        (sum as f64 / total as f64).round() as u32
     });
-    let accurate_days = deviations
+    let on_target = deviations
         .iter()
         .filter(|&&d| d <= ACCURACY_TOLERANCE)
         .count();
 
     Trend {
-        mean_deviation,
-        accurate_days,
-        total_days,
+        avg_gap,
+        on_target,
+        total,
     }
 }
 
@@ -116,6 +118,18 @@ pub fn validate_points(points: i64) -> Result<u32> {
         Ok(p) if p > 0 => Ok(p),
         _ => Err(Error::InvalidPoints(points)),
     }
+}
+
+/// Parse une date `YYYY-MM-DD`.
+pub fn parse_date(s: &str) -> Result<NaiveDate> {
+    NaiveDate::parse_from_str(s, "%Y-%m-%d").map_err(|_| {
+        Error::InvalidInput(format!("date `{s}` invalide (format attendu : YYYY-MM-DD)"))
+    })
+}
+
+/// Parse un statut (`todo`, `doing`, `done`).
+pub fn parse_status(s: &str) -> Result<Status> {
+    s.parse().map_err(Error::InvalidInput)
 }
 
 /// Trime un titre et refuse un titre vide.
@@ -131,7 +145,6 @@ pub fn normalize_title(title: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Status;
 
     fn date(d: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(2026, 12, d).unwrap()
@@ -257,9 +270,9 @@ mod tests {
         assert_eq!(
             t,
             Trend {
-                mean_deviation: Some(8),
-                accurate_days: 2,
-                total_days: 3
+                avg_gap: Some(8),
+                on_target: 2,
+                total: 3
             }
         );
     }
@@ -267,10 +280,10 @@ mod tests {
     #[test]
     fn trend_rounds_and_handles_empty() {
         let mut data = Data::default();
-        assert_eq!(trend(&data, date(4)).mean_deviation, None);
+        assert_eq!(trend(&data, date(4)).avg_gap, None);
         data.days.insert(date(1), day_with_score(99)); // 1
         data.days.insert(date(2), day_with_score(102)); // 2 → moyenne 1.5 → 2
-        assert_eq!(trend(&data, date(4)).mean_deviation, Some(2));
+        assert_eq!(trend(&data, date(4)).avg_gap, Some(2));
     }
 
     #[test]
@@ -281,5 +294,16 @@ mod tests {
         assert!(validate_points(i64::from(u32::MAX) + 1).is_err());
         assert_eq!(normalize_title("  Doc runbook \n").unwrap(), "Doc runbook");
         assert!(matches!(normalize_title("   "), Err(Error::EmptyTitle)));
+    }
+
+    #[test]
+    fn date_and_status_parsing() {
+        assert_eq!(parse_date("2026-12-04").unwrap(), date(4));
+        assert!(matches!(
+            parse_date("04/12/2026"),
+            Err(Error::InvalidInput(_))
+        ));
+        assert_eq!(parse_status("doing").unwrap(), Status::Doing);
+        assert!(matches!(parse_status("wip"), Err(Error::InvalidInput(_))));
     }
 }

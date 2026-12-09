@@ -1,9 +1,7 @@
 use std::ffi::OsString;
-use std::fs::{self, File, OpenOptions, TryLockError};
+use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::thread;
-use std::time::{Duration, Instant};
 
 use chrono::NaiveDate;
 use serde::Deserialize;
@@ -11,160 +9,100 @@ use serde::Deserialize;
 use crate::error::{Error, Result};
 use crate::id;
 use crate::model::{Data, FORMAT_VERSION, Status, Task};
-use crate::rules::{normalize_title, purge, rollover};
-
-/// Variable d'environnement qui surcharge l'emplacement du fichier.
-pub const ENV_FILE: &str = "DAYLIMITER_FILE";
+use crate::rules::{normalize_title, purge, rollover, trend, validate_points};
+use crate::view::{DaySummary, DayView, Overview};
 
 const APP_DIR: &str = "daylimiter";
 const FILE_NAME: &str = "tasks.json";
-const LOCK_TIMEOUT: Duration = Duration::from_secs(2);
-const LOCK_RETRY: Duration = Duration::from_millis(50);
-const RENAME_ATTEMPTS: u32 = 10;
-const RENAME_RETRY: Duration = Duration::from_millis(20);
 
-/// Modification partielle d'une tâche.
+/// `<data_dir>/daylimiter/tasks.json` (`~/.local/share/...` sous Linux).
+pub fn default_data_path() -> Result<PathBuf> {
+    dirs::data_dir()
+        .map(|d| d.join(APP_DIR).join(FILE_NAME))
+        .ok_or(Error::NoDataDir)
+}
+
+/// Création d'une tâche, telle que reçue d'un client (non validée).
+#[derive(Debug, Clone)]
+pub struct NewTask {
+    pub title: String,
+    pub points: i64,
+    pub status: Status,
+}
+
+/// Modification partielle d'une tâche (non validée).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TaskPatch {
     pub title: Option<String>,
-    pub points: Option<u32>,
+    pub points: Option<i64>,
     pub status: Option<Status>,
 }
 
-/// Accès au fichier de données. Toute écriture passe par [`Store::mutate`] :
-/// lock → relecture → rollover → modification → purge → écriture atomique.
-#[derive(Debug, Clone)]
+/// État en mémoire + fichier de persistance. Le processus qui détient le
+/// `Store` est le seul écrivain du fichier.
+///
+/// Toute mutation : rollover → modification → purge → écriture atomique ;
+/// l'état mémoire n'est remplacé que si l'écriture réussit.
+#[derive(Debug)]
 pub struct Store {
     path: PathBuf,
-    lock_timeout: Duration,
+    data: Data,
 }
 
 impl Store {
-    pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self {
-            path: path.into(),
-            lock_timeout: LOCK_TIMEOUT,
+    /// Charge le fichier. Absent → état vide (créé à la première écriture).
+    /// Invalide ou de version inconnue → erreur, le fichier n'est pas touché.
+    pub fn open(path: impl Into<PathBuf>) -> Result<Self> {
+        let path = path.into();
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            fs::create_dir_all(dir).map_err(Error::io(dir))?;
         }
-    }
-
-    /// `$DAYLIMITER_FILE` si définie, sinon `<config_dir>/daylimiter/tasks.json`.
-    pub fn from_env() -> Result<Self> {
-        match std::env::var_os(ENV_FILE).filter(|v| !v.is_empty()) {
-            Some(path) => Ok(Self::new(path)),
-            None => Self::default_path().map(Self::new),
-        }
-    }
-
-    pub fn default_path() -> Result<PathBuf> {
-        dirs::config_dir()
-            .map(|d| d.join(APP_DIR).join(FILE_NAME))
-            .ok_or(Error::NoConfigDir)
-    }
-
-    pub fn with_lock_timeout(mut self, timeout: Duration) -> Self {
-        self.lock_timeout = timeout;
-        self
+        let data = match fs::read(&path) {
+            Ok(bytes) => parse(&path, &bytes)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Data::default(),
+            Err(e) => return Err(Error::io(&path)(e)),
+        };
+        Ok(Self { path, data })
     }
 
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    pub fn lock_path(&self) -> PathBuf {
-        sibling(&self.path, ".lock")
+    pub fn data(&self) -> &Data {
+        &self.data
     }
 
-    fn tmp_path(&self) -> PathBuf {
-        sibling(&self.path, ".tmp")
-    }
-
-    /// Lecture seule, sans lock (le rename garantit un fichier complet).
-    /// Fichier absent → données vides.
-    pub fn load(&self) -> Result<Data> {
-        let bytes = match fs::read(&self.path) {
-            Ok(b) => b,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Data::default()),
-            Err(e) => return Err(Error::io(&self.path)(e)),
-        };
-        self.parse(&bytes)
-    }
-
-    fn parse(&self, bytes: &[u8]) -> Result<Data> {
-        let invalid = |reason: String| Error::InvalidFile {
-            path: self.path.clone(),
-            reason,
-        };
-
-        #[derive(Deserialize)]
-        struct Probe {
-            version: u32,
+    /// Crée le bloc `today` s'il manque (rollover + purge + écriture).
+    /// Retourne `true` si un rollover a eu lieu.
+    pub fn ensure_today(&mut self, today: NaiveDate) -> Result<bool> {
+        if self.data.days.contains_key(&today) {
+            return Ok(false);
         }
-        let probe: Probe = serde_json::from_slice(bytes).map_err(|e| invalid(e.to_string()))?;
-        if probe.version != FORMAT_VERSION {
-            return Err(Error::UnsupportedVersion {
-                found: probe.version,
-                expected: FORMAT_VERSION,
-            });
-        }
-
-        let data: Data = serde_json::from_slice(bytes).map_err(|e| invalid(e.to_string()))?;
-        data.validate().map_err(invalid)?;
-        Ok(data)
+        self.mutate(today, |_| Ok(()))?;
+        Ok(true)
     }
 
-    /// Applique `f` sous lock, sur l'état relu depuis le disque. Si `f` échoue,
-    /// rien n'est écrit.
-    pub fn mutate<T>(&self, today: NaiveDate, f: impl FnOnce(&mut Data) -> Result<T>) -> Result<T> {
-        if let Some(dir) = self.path.parent().filter(|d| !d.as_os_str().is_empty()) {
-            fs::create_dir_all(dir).map_err(Error::io(dir))?;
-        }
-        let _lock = self.lock()?;
-        let mut data = self.load()?;
-        rollover(&mut data, today);
-        let out = f(&mut data)?;
-        purge(&mut data, today);
-        self.write_atomic(&data)?;
-        Ok(out)
-    }
-
-    /// Garantit l'existence du bloc `today` (rollover + purge). N'écrit que si
-    /// le bloc manque : appelable à chaque rechargement sans boucle d'écriture.
-    pub fn ensure_today(&self, today: NaiveDate) -> Result<Data> {
-        let data = self.load()?;
-        if data.days.contains_key(&today) {
-            return Ok(data);
-        }
-        self.mutate(today, |data| Ok(data.clone()))
-    }
-
-    pub fn add_task(
-        &self,
-        today: NaiveDate,
-        title: &str,
-        points: u32,
-        status: Status,
-    ) -> Result<Task> {
-        let title = normalize_title(title)?;
-        let points = check_points(points)?;
+    pub fn add_task(&mut self, today: NaiveDate, new: NewTask) -> Result<Task> {
+        let title = normalize_title(&new.title)?;
+        let points = validate_points(new.points)?;
         self.mutate(today, |data| {
-            let mut taken = data.all_ids();
             let task = Task {
-                id: id::generate(&mut taken),
+                id: id::generate(&mut data.all_ids()),
                 title,
                 points,
-                status,
+                status: new.status,
             };
             data.days.entry(today).or_default().tasks.push(task.clone());
             Ok(task)
         })
     }
 
-    pub fn update_task(&self, today: NaiveDate, id: &str, patch: TaskPatch) -> Result<Task> {
+    pub fn update_task(&mut self, today: NaiveDate, id: &str, patch: TaskPatch) -> Result<Task> {
         let title = patch.title.as_deref().map(normalize_title).transpose()?;
-        let points = patch.points.map(check_points).transpose()?;
+        let points = patch.points.map(validate_points).transpose()?;
         self.mutate(today, |data| {
-            let idx = today_index(data, today, id)?;
-            let task = &mut data.days.get_mut(&today).expect("rollover").tasks[idx];
+            let task = today_task(data, today, id)?;
             if let Some(title) = title {
                 task.title = title;
             }
@@ -178,81 +116,103 @@ impl Store {
         })
     }
 
-    pub fn delete_task(&self, today: NaiveDate, id: &str) -> Result<Task> {
+    pub fn delete_task(&mut self, today: NaiveDate, id: &str) -> Result<Task> {
         self.mutate(today, |data| {
-            let idx = today_index(data, today, id)?;
-            Ok(data
-                .days
+            let removed = today_task(data, today, id)?.clone();
+            data.days
                 .get_mut(&today)
-                .expect("rollover")
+                .expect("today_task garantit le bloc")
                 .tasks
-                .remove(idx))
+                .retain(|t| t.id != id);
+            Ok(removed)
         })
     }
 
-    fn lock(&self) -> Result<LockGuard> {
-        let path = self.lock_path();
-        let file = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(&path)
-            .map_err(Error::io(&path))?;
+    /// Vue d'un jour existant.
+    pub fn day(&self, today: NaiveDate, date: NaiveDate) -> Result<DayView> {
+        let day = self.data.days.get(&date).ok_or(Error::DayNotFound(date))?;
+        Ok(DayView {
+            date,
+            readonly: date != today,
+            score: day.score(),
+            planned: day.planned(),
+            tasks: day.tasks.clone(),
+        })
+    }
 
-        let start = Instant::now();
-        loop {
-            match file.try_lock() {
-                Ok(()) => return Ok(LockGuard(file)),
-                Err(TryLockError::WouldBlock) if start.elapsed() < self.lock_timeout => {
-                    thread::sleep(LOCK_RETRY);
-                }
-                Err(TryLockError::WouldBlock) => {
-                    return Err(Error::LockTimeout {
-                        path,
-                        timeout_ms: self.lock_timeout.as_millis(),
-                    });
-                }
-                Err(TryLockError::Error(e)) => return Err(Error::io(&path)(e)),
-            }
+    /// Liste des jours conservés + tendance.
+    pub fn overview(&self, today: NaiveDate) -> Overview {
+        Overview {
+            today,
+            days: self
+                .data
+                .days
+                .iter()
+                .map(|(date, day)| DaySummary {
+                    date: *date,
+                    score: day.score(),
+                    planned: day.planned(),
+                })
+                .collect(),
+            trend: trend(&self.data, today),
         }
     }
 
-    fn write_atomic(&self, data: &Data) -> Result<()> {
-        let tmp = self.tmp_path();
-        let mut json = serde_json::to_vec_pretty(data).expect("Data est toujours sérialisable");
-        json.push(b'\n');
-
-        let mut file = File::create(&tmp).map_err(Error::io(&tmp))?;
-        file.write_all(&json).map_err(Error::io(&tmp))?;
-        file.sync_all().map_err(Error::io(&tmp))?;
-        drop(file);
-
-        // Sous Windows, le rename peut échouer brièvement si un autre process
-        // (antivirus, indexeur, lecteur) tient le fichier cible ouvert.
-        let mut attempt = 1;
-        loop {
-            match fs::rename(&tmp, &self.path) {
-                Ok(()) => return Ok(()),
-                Err(e)
-                    if attempt < RENAME_ATTEMPTS && e.kind() == io::ErrorKind::PermissionDenied =>
-                {
-                    attempt += 1;
-                    thread::sleep(RENAME_RETRY);
-                }
-                Err(e) => return Err(Error::io(&self.path)(e)),
-            }
-        }
+    /// Applique `f` sur une copie ; ne remplace l'état que si l'écriture réussit.
+    fn mutate<T>(&mut self, today: NaiveDate, f: impl FnOnce(&mut Data) -> Result<T>) -> Result<T> {
+        let mut next = self.data.clone();
+        rollover(&mut next, today);
+        let out = f(&mut next)?;
+        purge(&mut next, today);
+        write_atomic(&self.path, &next)?;
+        self.data = next;
+        Ok(out)
     }
 }
 
-/// Lock exclusif relâché à la fermeture du fichier.
-struct LockGuard(File);
+fn parse(path: &Path, bytes: &[u8]) -> Result<Data> {
+    let invalid = |reason: String| Error::InvalidFile {
+        path: path.to_owned(),
+        reason,
+    };
 
-impl Drop for LockGuard {
-    fn drop(&mut self) {
-        let _ = self.0.unlock();
+    #[derive(Deserialize)]
+    struct Probe {
+        version: u32,
     }
+    let probe: Probe = serde_json::from_slice(bytes).map_err(|e| invalid(e.to_string()))?;
+    if probe.version != FORMAT_VERSION {
+        return Err(Error::UnsupportedVersion {
+            found: probe.version,
+            expected: FORMAT_VERSION,
+        });
+    }
+
+    let data: Data = serde_json::from_slice(bytes).map_err(|e| invalid(e.to_string()))?;
+    data.validate().map_err(invalid)?;
+    Ok(data)
+}
+
+/// `tasks.json.tmp` → fsync → rename → fsync du dossier.
+fn write_atomic(path: &Path, data: &Data) -> Result<()> {
+    let tmp = sibling(path, ".tmp");
+    let mut json = serde_json::to_vec_pretty(data).expect("Data est toujours sérialisable");
+    json.push(b'\n');
+
+    let mut file = File::create(&tmp).map_err(Error::io(&tmp))?;
+    file.write_all(&json).map_err(Error::io(&tmp))?;
+    file.sync_all().map_err(Error::io(&tmp))?;
+    drop(file);
+
+    fs::rename(&tmp, path).map_err(Error::io(path))?;
+
+    // Durabilité du rename : fsync du dossier parent (best effort).
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty())
+        && let Ok(dir) = File::open(dir)
+    {
+        let _ = dir.sync_all();
+    }
+    Ok(())
 }
 
 fn sibling(path: &Path, suffix: &str) -> PathBuf {
@@ -261,31 +221,21 @@ fn sibling(path: &Path, suffix: &str) -> PathBuf {
     path.with_file_name(name)
 }
 
-fn check_points(points: u32) -> Result<u32> {
-    if points == 0 {
-        Err(Error::InvalidPoints(0))
-    } else {
-        Ok(points)
-    }
-}
-
-/// Index de la tâche `id` dans `today`, ou erreur explicite.
-fn today_index(data: &Data, today: NaiveDate, id: &str) -> Result<usize> {
-    if let Some(idx) = data
-        .days
-        .get(&today)
-        .and_then(|d| d.tasks.iter().position(|t| t.id == id))
+/// Tâche `id` de `today`, ou erreur explicite (inconnue / jour passé).
+fn today_task<'a>(data: &'a mut Data, today: NaiveDate, id: &str) -> Result<&'a mut Task> {
+    if let Some((date, _)) = data.find_task(id)
+        && date != today
     {
-        return Ok(idx);
-    }
-    match data.find_task(id) {
-        Some((date, _)) => Err(Error::NotEditable {
+        return Err(Error::NotEditable {
             id: id.to_owned(),
             date,
             today,
-        }),
-        None => Err(Error::TaskNotFound(id.to_owned())),
+        });
     }
+    data.days
+        .get_mut(&today)
+        .and_then(|d| d.tasks.iter_mut().find(|t| t.id == id))
+        .ok_or_else(|| Error::TaskNotFound(id.to_owned()))
 }
 
 #[cfg(test)]
@@ -293,25 +243,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sibling_paths() {
-        let store = Store::new("/x/tasks.json");
-        assert_eq!(store.lock_path(), PathBuf::from("/x/tasks.json.lock"));
-        assert_eq!(store.tmp_path(), PathBuf::from("/x/tasks.json.tmp"));
-    }
-
-    #[test]
-    fn lock_timeout_is_reported() {
-        let dir = tempfile::tempdir().unwrap();
-        let store =
-            Store::new(dir.path().join("tasks.json")).with_lock_timeout(Duration::from_millis(150));
-        let held = store.lock().unwrap();
-
-        let start = Instant::now();
-        let err = store.lock().err().expect("le lock doit être refusé");
-        assert!(matches!(err, Error::LockTimeout { .. }), "{err}");
-        assert!(start.elapsed() >= Duration::from_millis(150));
-
-        drop(held);
-        assert!(store.lock().is_ok());
+    fn tmp_path_is_a_sibling() {
+        assert_eq!(
+            sibling(Path::new("/x/tasks.json"), ".tmp"),
+            PathBuf::from("/x/tasks.json.tmp")
+        );
     }
 }
