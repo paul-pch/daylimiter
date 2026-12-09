@@ -1,20 +1,23 @@
-# SPEC — Daylimiter (V0)
+# SPEC — Daylimiter (V0, version web)
 
 > Application perso de suivi de tâches quotidiennes, pondérées en points.
+> Serveur web local (Rust) tournant dans WSL comme service systemd utilisateur, interface dans le
+> navigateur Windows, MCP en HTTP pour l'IA.
 
-## 0. Décisions (arbitrages post-spec)
+## 0. Arbitrages (écarts / précisions par rapport à la spec d'origine)
 
-- **Nommage** : workspace `daylimiter`, crates `daylimiter-core` / `daylimiter-gui` / `daylimiter-mcp`,
-  binaires `daylimiter.exe` / `daylimiter-mcp.exe`, variable `DAYLIMITER_FILE`,
-  fichier `%APPDATA%\daylimiter\tasks.json`.
-- **Rollover au lancement GUI** : conservé tel quel (un jour ouvert le week-end compte dans les stats, assumé).
-- **Tâches reportées** : mêmes points ; points/titre/statut modifiables à tout moment, aucun verrouillage.
-- **Frontière du jour** : minuit local.
-- **Rétention** : 14 jours **calendaires** (today inclus).
-- **Verdict** : même tolérance ±5 que la tendance (`95..=105` = chiffrage juste).
-- **GUI** : détecte le changement de date pendant l'exécution.
-- **Lock** : `std::fs::File::try_lock` (std ≥ 1.89) plutôt que `fd-lock`/`fs4`.
-- **Rename** : retry court sur `PermissionDenied` (antivirus/indexeur Windows), sous lock.
+- **Nom** : Daylimiter → binaire `daylimiter`, crates `daylimiter-core` / `daylimiter-server`,
+  variables `DAYLIMITER_PORT` / `DAYLIMITER_FILE`, données `~/.local/share/daylimiter/tasks.json`,
+  unit `daylimiter.service`.
+- **Verdict** : tolérance ±5, alignée sur la tendance : `< 95` reste N pts ; `95..=105` chiffrage
+  juste (`Pile 100` à 100 exactement) ; `> 105` vu trop court.
+- **Rétention** : 14 jours calendaires ; jours ouverts le week-end comptés dans les stats (assumé).
+- **Tâches reportées** : mêmes points ; tout reste modifiable sur `today`, aucun verrouillage.
+- **Sécurité locale** : en plus de l'écoute sur `127.0.0.1`, toute requête dont l'en-tête `Host`
+  n'est pas `localhost` / `127.0.0.1` / `[::1]` est refusée (403, protection DNS rebinding).
+- **Navigation précédent / suivant** : se fait entre jours **existants** (pas de jours vides).
+- **Édition inline** : perte du focus = annulation (comme Échap).
+- **Histogramme** : les barres sont cliquables (navigation vers le jour).
 
 ## 1. Objectif
 
@@ -22,178 +25,179 @@ Mesurer la qualité de mon chiffrage au quotidien.
 
 - Budget fixe : **100 points / jour** = ma capacité de travail d'une journée.
 - Chaque tâche est chiffrée en points (fraction de ma journée, pas des story points).
-- **Score du jour** = somme des points des tâches `done` du jour.
-- Lecture du score : `< 95` vu trop large · `95..=105` chiffrage juste (objectif : 100) · `> 105` vu trop court.
-- Une IA (Claude Code en priorité, tout client MCP) met à jour les tâches via un serveur MCP.
+- **Score du jour** = somme des points des tâches `done` du jour. Objectif : 100.
+- Une IA (Claude Code en priorité, tout client MCP) met à jour les tâches au fil du travail via MCP.
 
 ## 2. Périmètre
 
 ### V0
-- Application desktop **Windows**, Rust + **egui/eframe**.
-- Serveur **MCP** (stdio).
+- **Un seul binaire** `daylimiter` (Linux, WSL2) qui sert : l'interface web (embarquée), une API
+  REST JSON, un endpoint **MCP streamable HTTP**, un flux **SSE**.
+- Service **systemd utilisateur**.
 - Stockage dans un **fichier JSON local unique**.
 
 ### Hors V0
-- Widget barre des tâches / tray.
-- Build Linux (code portable : aucune API spécifique Windows, chemins via `dirs`).
+- Authentification (écoute sur `127.0.0.1` uniquement).
+- Widget / PWA, thème clair, réordonnancement des tâches.
 - Synchronisation multi-machines.
-- Thème clair, réordonnancement des tâches.
+- MCP en stdio (un seul processus écrivain).
 
 ## 3. Architecture
 
 ```
 daylimiter/
-├── Cargo.toml          # workspace
+├── Cargo.toml              # workspace
+├── Makefile                # install / uninstall / restart / logs / test / check
+├── contrib/daylimiter.service
 ├── crates/
-│   ├── core/           # modèle, règles métier, stockage, lock
-│   ├── gui/            # binaire daylimiter.exe (eframe)
-│   └── mcp/            # binaire daylimiter-mcp.exe (rmcp, stdio)
+│   ├── core/               # modèle, règles métier, stockage (aucune dépendance web)
+│   └── server/             # binaire daylimiter : axum + REST + SSE + MCP + assets
+│       └── assets/         # index.html, app.js, style.css, fonts/
 ```
 
-- `core` est la **seule** couche qui lit/écrit le fichier.
-- Le fichier est la source de vérité. La GUI n'a pas besoin de tourner pour que l'IA écrive.
-- Les deux binaires peuvent écrire en même temps → §5.
+- `core` contient **toute** la logique métier ; testable sans réseau.
+- `server` est une couche fine : REST et MCP appellent les mêmes fonctions (`App`) → mêmes règles,
+  mêmes erreurs.
+- **Le serveur est le seul processus qui écrit le fichier.** Pas de lock inter-processus.
+- Assets embarqués (`include_bytes!`), pas de chaîne de build front, pas de CDN.
+
+```
+Navigateur Windows ──HTTP──┐
+                           ├──> localhost:7420 (forwarding WSL2) ──> daylimiter (axum)
+Claude Code (Win ou WSL) ──┘                                            │
+                                                                 Mutex<Store>
+                                                                        │
+                                                  ~/.local/share/daylimiter/tasks.json
+```
 
 ## 4. Modèle de données
 
-### Emplacement
-- Par défaut : `%APPDATA%\daylimiter\tasks.json` (`dirs::config_dir()`).
-- Surchargeable par `DAYLIMITER_FILE`.
-- Lock : `tasks.json.lock` dans le même dossier.
-
-### Format
+- Emplacement : `dirs::data_dir()/daylimiter/tasks.json`, surchargeable par `DAYLIMITER_FILE`.
+  Dossier créé au démarrage.
+- Format :
 
 ```json
 {
   "version": 1,
   "days": {
-    "2026-12-04": {
+    "2026-12-09": {
       "tasks": [
-        { "id": "p81xq0", "title": "Migration pipeline CI", "points": 40, "status": "doing" },
-        { "id": "a7mm3c", "title": "Doc runbook", "points": 15, "status": "todo" }
+        { "id": "p81xq0", "title": "Migration pipeline CI", "points": 40, "status": "doing" }
       ]
     }
   }
 }
 ```
 
-### Règles
-- `days` : `BTreeMap<NaiveDate, Day>`, clé `YYYY-MM-DD`, **date locale**.
-- `id` : 6 caractères `[a-z0-9]`, unique dans tout le fichier, stable.
-- `title` : non vide, trimé.
-- `points` : entier **> 0, obligatoire**, pas de borne max.
-- `status` : `todo` | `doing` | `done`.
-- Ordre du tableau = ordre d'affichage.
-- `version` : refuser un fichier de version inconnue.
+- `days` : `BTreeMap<NaiveDate, Day>`, clé `YYYY-MM-DD`, date **locale** du processus.
+- `id` : 6 caractères `[a-z0-9]`, unique dans le fichier, stable.
+- `title` : non vide après trim. `points` : entier > 0, obligatoire. `status` : `todo|doing|done`.
+- Ordre du tableau = ordre d'affichage. Version inconnue refusée.
 
 ## 5. Stockage & concurrence
 
-Toute écriture, dans `core` :
-
-1. Lock exclusif sur `tasks.json.lock` — retry 50 ms, **timeout 2 s** → erreur explicite.
-2. Relire `tasks.json` depuis le disque.
-3. Rollover si nécessaire (§6.1).
-4. Modification demandée (si elle échoue : rien n'est écrit).
-5. Purge (§6.2).
-6. Écriture `tasks.json.tmp` → `fsync` → `rename` (atomique).
-7. Relâcher le lock.
-
-- Lecture seule : sans lock.
-- Fichier illisible / JSON invalide : jamais écrasé, erreur remontée ; la GUI garde le dernier état valide.
-- Fichier absent : créé au premier write.
+- État chargé au démarrage dans un `Store` sous `std::sync::Mutex` (sections courtes, pas d'`await`).
+- Mutation, sous lock, sur une **copie** : rollover → modification → purge → écriture atomique
+  (`tasks.json.tmp`, `fsync`, `rename`, `fsync` du dossier) → remplacement de l'état mémoire →
+  événement SSE.
+- Échec d'écriture : état mémoire inchangé, erreur `storage` (HTTP 500 / erreur MCP).
+- Fichier invalide au démarrage : le serveur refuse de démarrer (exit ≠ 0), fichier intact.
+- Fichier absent : état vide, fichier créé à la première écriture.
 
 ## 6. Règles métier
 
 ### 6.1 Rollover
-Au début de toute écriture et au lancement de la GUI, si `today` n'existe pas :
-1. Créer `today`.
-2. Prendre le **jour existant le plus récent** avant `today`.
-3. Y copier ses tâches `todo`/`doing` avec **nouvel id**, mêmes titre / points / statut.
-4. Bloc d'origine inchangé.
+Si `today` n'existe pas : créer le bloc, y copier (nouvel id) les tâches `todo`/`doing` du jour
+existant le plus récent avant `today` ; bloc d'origine inchangé.
+
+Déclenché au démarrage, avant toute lecture ou mutation (REST et MCP), et par une tâche de fond
+chaque minute (→ événement SSE). `today` vient d'un trait `Clock` injectable.
 
 ### 6.2 Rétention
 14 derniers jours calendaires (today inclus), purge à chaque écriture.
 
 ### 6.3 Score & couleur
 - `score = Σ points done`, `planned = Σ points`.
-- Dégradé continu **interpolé en HSL** :
-  0 → `hsl(217, 91%, 60%)` · 100 → `hsl(142, 71%, 45%)` · ≥120 → `hsl(0, 84%, 60%)` (via jaune/orange).
-- `score_color(score) -> Color32` dans `gui`, testée (0, 50, 100, 110, 120, 150).
+- Couleur HSL interpolée linéairement (côté front, `scoreColor` dans `app.js`) :
+  0 → `hsl(217, 91%, 60%)`, 100 → `hsl(142, 71%, 45%)`, ≥ 120 → `hsl(0, 84%, 60%)`.
 
 ### 6.4 Jours passés
-Lecture seule (GUI et MCP). Seul `today` est modifiable.
+Lecture seule (REST et MCP).
 
-### 6.5 Tendance 14 jours
-Sur les jours terminés (hors `today`) :
-- `ecart_moyen = round(moyenne(|score - 100|))`.
-- `jours_justes = #{ |score - 100| <= 5 }`, affiché `n / total`.
+### 6.5 Tendance
+Sur les jours terminés (hors `today`) : `avg_gap = round(moyenne(|score − 100|))` (`null` si aucun
+jour), `on_target = #{ |score − 100| ≤ 5 }`, `total`.
 
-## 7. GUI
+## 7. API REST
 
-Maquette : https://claude.ai/artifact/MgQ1u1BXxcTgUeToWgAWAN (« Aujourd'hui » et « Jour passé »).
+Base `http://127.0.0.1:7420`.
 
-### Fenêtre
-440 × 760 par défaut, redimensionnable en hauteur (liste scrollable). Thème sombre uniquement.
+| Méthode | Route | Corps | Réponse |
+|---|---|---|---|
+| GET | `/` | — | index.html |
+| GET | `/assets/*` | — | JS, CSS, polices |
+| GET | `/api/days` | — | `{ today, days: [{date, score, planned}], trend: {avg_gap, on_target, total} }` |
+| GET | `/api/days/{date}` | — | `{ date, readonly, score, planned, tasks }` |
+| POST | `/api/tasks` | `{ title, points, status? }` | `201` + tâche |
+| PATCH | `/api/tasks/{id}` | `{ title?, points?, status? }` | tâche |
+| DELETE | `/api/tasks/{id}` | — | `204` |
+| GET | `/api/events` | — | SSE |
+| GET | `/healthz` | — | `200 ok` |
 
-### Tokens visuels
-| Rôle | Valeur |
-|---|---|
-| Fond | `#0F1115` |
-| Surface (cartes, inputs) | `#171A21`, bordure `#222632` / `#262B36` |
-| Survol ligne, pastille points | `#1C2029`, bordure pastille `#2A2F3B` |
-| Piste de la barre | `#252A35` |
-| Texte principal | `#E6E8EE` |
-| Texte secondaire | `#8A90A0` (aussi tâches faites) |
-| Statut « en cours » | `#F5A524` |
-| Statut « fait » | `#22C55E` |
-| Accent | `#3B82F6` |
-| Rayons | cartes 14, inputs/boutons 10, lignes 8, pastilles 6 px |
+Erreurs `{ "error", "message" }` : `400 invalid_input` (dont corps JSON invalide), `404 not_found`,
+`409 read_only`, `500 storage`.
 
-Polices embarquées (OFL) : **Inter** (texte), **JetBrains Mono** (chiffres). Pas d'emoji, icônes au painter.
+SSE : événement `changed` `{ date }` après chaque écriture réussie (REST, MCP, rollover) ;
+keep-alive 15 s ; flux fermé à l'arrêt du serveur.
 
-### Vue « Aujourd'hui »
-1. **En-tête** : `‹`, date longue FR + « Aujourd'hui », `›` (désactivé sur today).
-2. **Carte score** : score 44 px mono gras couleur §6.3 + `/ 100` ; à droite « prévu » + `planned`.
-   Barre 0→120, remplissage `min(score,120)/120`, trait à 100, triangle à `min(planned,120)/120`.
-   Verdict : `Reste N pts` (< 95) · `Pile 100 · chiffrage juste` (= 100) · `±N · chiffrage juste` (95..=105) ·
-   `+N · vu trop court` (> 105). À droite `done/total tâches`.
-3. **Liste** : icône statut cliquable (cycle), titre tronqué (done : secondaire + barré), pastille points,
-   croix au survol ; double-clic titre/points → édition inline (Entrée / Échap).
-4. **Ajout** : « Nouvelle tâche… » + points (64 px, mono) + `+` (désactivé si titre vide ou points ≤ 0) ; Entrée = ajouter.
-5. **Pied** : pastille état + `tasks.json · rechargé il y a Xs`, ou message d'erreur.
+## 8. MCP
 
-### Vue « Jour passé »
-- Sous-titre « Lecture seule » + cadenas ; `›` actif.
-- Carte score figée ; liste non interactive ; tâches non faites étiquetées « reportée » (bordure pointillée).
-- Carte « 14 derniers jours » : histogramme (une barre par jour existant, couleur §6.3 opacité réduite,
-  ligne à 100) ; jour affiché en opacité pleine ; `today` en contour pointillé.
-  En-tête : `écart moyen ±N · n/total jours à ±5`.
+`/mcp`, streamable HTTP, `rmcp` 3. Tools : `list_tasks(date?)`, `add_task(title, points, status?)`,
+`update_task(id, title?, points?, status?)`, `delete_task(id)`, `list_days()`. Erreurs métier
+renvoyées en résultat d'outil `isError: true` avec le JSON `{ error, message }` (mêmes codes que REST).
 
-### Comportement
-- Rechargement à chaud : `notify` sur le **dossier** (debounce ~200 ms) → reload + repaint.
-- Changement de date détecté en cours d'exécution → rollover.
+```
+claude mcp add --transport http daylimiter http://localhost:7420/mcp
+```
 
-## 8. Serveur MCP
+## 9. Interface web
 
-`daylimiter-mcp.exe`, crate `rmcp`, stdio. Écritures sur `today` uniquement.
+Maquette : https://claude.ai/artifact/MgQ1u1BXxcTgUeToWgAWAN.
 
-| Tool | Paramètres | Retour |
+- JS vanilla, rendu par zones à partir de l'état ; `EventSource` avec reconnexion (pastille rouge
+  si coupé) ; colonne max 440 px, pleine hauteur, liste scrollable ; thème sombre.
+- Tokens : fond `#0F1115`, surface `#171A21` (bordures `#222632` / `#262B36`), survol `#1C2029`,
+  piste `#252A35`, texte `#E6E8EE` / `#8A90A0`, en cours `#F5A524`, fait `#22C55E`,
+  accent `#3B82F6` ; rayons 14 / 10 / 8 / 6 px.
+- Polices Inter + JetBrains Mono (woff2 embarqués, OFL). Icônes SVG inline.
+- **Aujourd'hui** : en-tête (‹, date longue FR, « Aujourd'hui », › désactivé), carte score
+  (44 px mono coloré, prévu, barre 0→120 avec repère 100 et triangle prévu, verdict, `done/total`),
+  liste (cycle de statut, titre barré si fait, pastille points, croix au survol, double-clic =
+  édition inline), ajout (titre + points + `+`), pied (état SSE + « mis à jour il y a Xs »).
+- **Jour passé** : « Lecture seule » + cadenas, liste non interactive avec étiquette « reportée »,
+  carte « 14 derniers jours » (histogramme, ligne 100, today en pointillé, tendance).
+- Jour affiché dans le hash (`/#2026-12-08`) ; sans hash : today.
+
+## 10. Configuration & exploitation
+
+| Variable | Défaut | Rôle |
 |---|---|---|
-| `list_tasks` | `date?` (défaut today) | tâches + `score` + `planned` |
-| `add_task` | `title`, `points` (>0), `status?` (défaut `todo`) | tâche créée |
-| `update_task` | `id`, `title?`, `points?`, `status?` | tâche mise à jour |
-| `delete_task` | `id` | ok |
-| `list_days` | — | dates avec `score` / `planned` |
+| `DAYLIMITER_PORT` | `7420` | port d'écoute (`127.0.0.1` uniquement) |
+| `DAYLIMITER_FILE` | `~/.local/share/daylimiter/tasks.json` | fichier de données |
+| `RUST_LOG` | `info` (`rmcp=warn`) | niveau de log |
 
-Erreurs explicites : id inconnu, id d'un jour passé, points invalides, lock timeout, fichier invalide.
+- Logs stdout → journald (sans couleurs hors terminal). Arrêt propre sur SIGTERM.
+- Unit `contrib/daylimiter.service` : `Type=simple`, `ExecStart=%h/.cargo/bin/daylimiter`,
+  `Restart=on-failure`, `RestartSec=2`, limite de redémarrages, `NoNewPrivileges`, `PrivateTmp`,
+  `WantedBy=default.target`.
+- `Makefile` : `install`, `uninstall`, `restart`, `logs`, `status`, `test`, `check`.
+- Prérequis WSL : voir README (systemd, linger, fuseau, arrêt de la distro à vérifier).
 
-```
-claude mcp add daylimiter -- C:\chemin\vers\daylimiter-mcp.exe
-```
+## 11. Qualité
 
-## 9. Qualité
-
-- Tests `core` : rollover (trou de plusieurs jours), purge, score, tendance, validation, id unique, concurrence.
-- Test `gui` : `score_color`.
-- `cargo clippy --all-targets -- -D warnings` et `cargo fmt --check` propres.
-- Horloge injectée : toute l'API `core` prend `today: NaiveDate`.
+- `core` : rollover (trou de plusieurs jours), purge, score, tendance, validation, unicité des id,
+  lecture seule, fichier invalide, persistance, échec d'écriture → mémoire inchangée.
+- `server` : routes REST (succès + chaque code d'erreur) via `tower::ServiceExt::oneshot`, SSE,
+  rollover de fond, Host étranger, MCP (appels directs + transport HTTP réel).
+- Front : `node --test crates/server/assets/app.test.js` (couleur, verdict, barre).
+- `cargo fmt --check` et `cargo clippy --all-targets -- -D warnings` propres.

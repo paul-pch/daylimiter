@@ -1,0 +1,20 @@
+[Unit]
+Description=Daylimiter - suivi du chiffrage quotidien (UI, REST, MCP sur 127.0.0.1)
+Documentation=file://%h/.local/share/daylimiter
+# Fichier invalide au démarrage : pas de boucle de redémarrage infinie.
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=%h/.cargo/bin/daylimiter
+Restart=on-failure
+RestartSec=2
+Environment=RUST_LOG=info
+# Environment=DAYLIMITER_PORT=7420
+# Environment=DAYLIMITER_FILE=%h/.local/share/daylimiter/tasks.json
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target
