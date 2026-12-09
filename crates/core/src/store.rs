@@ -15,9 +15,16 @@ use crate::view::{DaySummary, DayView, Overview};
 const APP_DIR: &str = "daylimiter";
 const FILE_NAME: &str = "tasks.json";
 
-/// `<data_dir>/daylimiter/tasks.json` (`~/.local/share/...` sous Linux).
+/// `$XDG_DATA_HOME/daylimiter/tasks.json`, à défaut `~/.local/share/daylimiter/tasks.json`.
 pub fn default_data_path() -> Result<PathBuf> {
-    dirs::data_dir()
+    let non_empty = |k: &str| {
+        std::env::var_os(k)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    non_empty("XDG_DATA_HOME")
+        .filter(|p| p.is_absolute())
+        .or_else(|| non_empty("HOME").map(|h| h.join(".local").join("share")))
         .map(|d| d.join(APP_DIR).join(FILE_NAME))
         .ok_or(Error::NoDataDir)
 }

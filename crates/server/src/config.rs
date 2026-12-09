@@ -1,7 +1,5 @@
 use std::path::PathBuf;
 
-use anyhow::Context;
-
 pub const DEFAULT_PORT: u16 = 7420;
 
 /// Configuration lue dans l'environnement. L'adresse d'écoute est toujours
@@ -13,16 +11,16 @@ pub struct Config {
 }
 
 impl Config {
-    pub fn from_env() -> anyhow::Result<Self> {
+    pub fn from_env() -> Result<Self, String> {
         let port = match std::env::var("DAYLIMITER_PORT") {
             Ok(v) if !v.is_empty() => v
                 .parse()
-                .with_context(|| format!("DAYLIMITER_PORT invalide : `{v}`"))?,
+                .map_err(|_| format!("DAYLIMITER_PORT invalide : `{v}`"))?,
             _ => DEFAULT_PORT,
         };
         let file = match std::env::var_os("DAYLIMITER_FILE").filter(|v| !v.is_empty()) {
             Some(path) => PathBuf::from(path),
-            None => daylimiter_core::default_data_path()?,
+            None => daylimiter_core::default_data_path().map_err(|e| e.to_string())?,
         };
         Ok(Self { port, file })
     }

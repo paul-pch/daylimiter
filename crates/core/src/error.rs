@@ -59,7 +59,7 @@ pub enum Error {
     #[error("version de fichier {found} non supportée (attendue : {expected})")]
     UnsupportedVersion { found: u32, expected: u32 },
 
-    #[error("dossier de données introuvable : définir DAYLIMITER_FILE")]
+    #[error("dossier de données introuvable (HOME non défini) : définir DAYLIMITER_FILE")]
     NoDataDir,
 
     #[error("E/S sur {} : {source}", path.display())]

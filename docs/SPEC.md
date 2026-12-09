@@ -72,7 +72,7 @@ Claude Code (Win ou WSL) ──┘                                            �
 
 ## 4. Modèle de données
 
-- Emplacement : `dirs::data_dir()/daylimiter/tasks.json`, surchargeable par `DAYLIMITER_FILE`.
+- Emplacement : `$XDG_DATA_HOME/daylimiter/tasks.json` (défaut `~/.local/share/...`), surchargeable par `DAYLIMITER_FILE`.
   Dossier créé au démarrage.
 - Format :
 

@@ -1,24 +1,25 @@
-use std::io::IsTerminal;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::Context;
 use daylimiter_core::{Store, SystemClock};
 use daylimiter_server::{App, Config, router};
 use tokio_util::sync::CancellationToken;
-use tracing_subscriber::EnvFilter;
+use tracing_subscriber::filter::Targets;
+use tracing_subscriber::prelude::*;
 
 const DAY_CHECK_INTERVAL: Duration = Duration::from_secs(60);
 
 fn main() -> ExitCode {
-    // journald horodate déjà et n'interprète pas les couleurs.
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,rmcp=warn".into()),
-        )
-        .with_ansi(std::io::stdout().is_terminal())
+    // RUST_LOG : syntaxe `niveau,cible=niveau` (ex. `debug,rmcp=info`).
+    let filter = std::env::var("RUST_LOG")
+        .ok()
+        .and_then(|v| v.parse::<Targets>().ok())
+        .unwrap_or_else(|| "info,rmcp=warn".parse().expect("filtre par défaut valide"));
+    tracing_subscriber::registry()
+        .with(tracing_subscriber::fmt::layer())
+        .with(filter)
         .init();
 
     let runtime = match tokio::runtime::Runtime::new() {
@@ -31,22 +32,23 @@ fn main() -> ExitCode {
     match runtime.block_on(run()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            tracing::error!("{e:#}");
+            tracing::error!("{e}");
             ExitCode::FAILURE
         }
     }
 }
 
-async fn run() -> anyhow::Result<()> {
+async fn run() -> Result<(), String> {
     // Toute erreur ici (fichier invalide, version inconnue…) arrête le
     // processus avec un code ≠ 0 : le fichier n'est jamais écrasé.
     let config = Config::from_env()?;
     let store = Store::open(&config.file)
-        .with_context(|| format!("chargement de {}", config.file.display()))?;
+        .map_err(|e| format!("chargement de {} : {e}", config.file.display()))?;
     tracing::info!(file = %config.file.display(), "données chargées");
 
     let app = App::new(store, Arc::new(SystemClock));
-    app.tick().context("rollover au démarrage")?;
+    app.tick()
+        .map_err(|e| format!("rollover au démarrage : {e}"))?;
 
     let shutdown = CancellationToken::new();
     tokio::spawn(watch_day(app.clone(), shutdown.clone()));
@@ -54,12 +56,13 @@ async fn run() -> anyhow::Result<()> {
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, config.port));
     let listener = tokio::net::TcpListener::bind(addr)
         .await
-        .with_context(|| format!("écoute sur {addr}"))?;
+        .map_err(|e| format!("écoute sur {addr} : {e}"))?;
     tracing::info!(%addr, "daylimiter démarré");
 
     axum::serve(listener, router(app, shutdown.clone()))
         .with_graceful_shutdown(wait_for_signal(shutdown))
-        .await?;
+        .await
+        .map_err(|e| format!("serveur : {e}"))?;
     tracing::info!("arrêt");
     Ok(())
 }
