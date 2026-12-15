@@ -310,16 +310,26 @@
     if (state.editing) return;
     state.editing = true;
     const isPoints = field === 'points';
-    const input = h('input', {
+    // Titre : textarea auto-dimensionnée pour voir le texte complet en édition.
+    const input = h(isPoints ? 'input' : 'textarea', {
       class: isPoints ? 'edit mono' : 'edit',
-      type: isPoints ? 'number' : 'text',
+      type: isPoints ? 'number' : null,
+      rows: isPoints ? null : 1,
+      maxlength: isPoints ? null : 300,
       min: isPoints ? 1 : null,
       step: isPoints ? 1 : null,
       inputmode: isPoints ? 'numeric' : null,
       'aria-label': isPoints ? 'Points' : 'Titre de la tâche',
-      value: task[field],
     });
+    input.value = task[field];
+    const fit = () => {
+      if (isPoints) return;
+      input.style.height = 'auto';
+      input.style.height = `${input.scrollHeight + 2}px`;
+    };
+    input.addEventListener('input', fit);
     node.replaceWith(input);
+    fit();
     input.focus();
     input.select();
 
