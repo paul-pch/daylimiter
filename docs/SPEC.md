@@ -177,6 +177,9 @@ Maquette : https://claude.ai/artifact/MgQ1u1BXxcTgUeToWgAWAN.
   édition inline), ajout (titre + points + `+`), pied (état SSE + « mis à jour il y a Xs »).
 - **Jour passé** : « Lecture seule » + cadenas, liste non interactive avec étiquette « reportée »,
   carte « 14 derniers jours » (histogramme, ligne 100, today en pointillé, tendance).
+- Tâches groupées par statut : **En cours** (surlignées), **À faire**, **Fait** ; ordre du fichier
+  conservé dans chaque groupe ; en-tête de groupe = nombre + total de points, cliquable pour
+  replier ; état mémorisé dans `localStorage` (`daylimiter.collapsed`), « Fait » replié par défaut.
 - Jour affiché dans le hash (`/#2026-12-08`) ; sans hash : today.
 
 ## 10. Configuration & exploitation
