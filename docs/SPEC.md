@@ -165,7 +165,8 @@ claude mcp add --transport http daylimiter http://localhost:7420/mcp
 Maquette : https://claude.ai/artifact/MgQ1u1BXxcTgUeToWgAWAN.
 
 - JS vanilla, rendu par zones à partir de l'état ; `EventSource` avec reconnexion (pastille rouge
-  si coupé) ; colonne max 440 px, pleine hauteur, liste scrollable ; thème sombre.
+  si coupé) ; colonne centrée max 820 px (typo agrandie ≥ 900 px, marges réduites ≤ 480 px),
+  pleine hauteur, liste scrollable, titres complets sur plusieurs lignes ; thème sombre.
 - Tokens : fond `#0F1115`, surface `#171A21` (bordures `#222632` / `#262B36`), survol `#1C2029`,
   piste `#252A35`, texte `#E6E8EE` / `#8A90A0`, en cours `#F5A524`, fait `#22C55E`,
   accent `#3B82F6` ; rayons 14 / 10 / 8 / 6 px.
