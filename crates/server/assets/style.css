@@ -99,12 +99,29 @@ button:disabled { cursor: default; }
 }
 .score-foot { display: flex; justify-content: space-between; font-size: 12px; color: var(--text-2); }
 
-/* Liste */
+/* Liste, groupée par statut */
 .tasks {
-  list-style: none; margin: 0 -8px; padding: 0;
-  display: flex; flex-direction: column; gap: 2px;
+  margin: 0 -8px; display: flex; flex-direction: column; gap: 14px;
   flex: 1; min-height: 0; overflow-y: auto;
 }
+.group-title { font: inherit; }
+.group-head {
+  width: 100%; display: flex; align-items: center; gap: 8px;
+  padding: 4px 8px; border: 0; border-radius: var(--r-pill); background: transparent;
+  font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase;
+  color: var(--text-2);
+}
+.group-head:hover { color: var(--text); }
+.chevron { display: flex; transition: transform .15s; }
+.collapsed .chevron { transform: rotate(-90deg); }
+.group-meta { margin-left: auto; font-weight: 500; letter-spacing: 0; text-transform: none; }
+.group-doing .group-name { color: var(--doing); }
+.group-list {
+  list-style: none; margin: 4px 0 0; padding: 0;
+  display: flex; flex-direction: column; gap: 2px;
+}
+.today .group-doing .row { background: rgba(245, 165, 36, .07); }
+.today .group-doing .row:hover, .today .group-doing .row:focus-within { background: rgba(245, 165, 36, .12); }
 .empty { padding: 8px; color: var(--text-2); font-size: 13px; }
 .row {
   display: flex; align-items: flex-start; gap: 12px; padding: 8px; border-radius: var(--r-row);
@@ -200,6 +217,7 @@ button:disabled { cursor: default; }
 @media (max-width: 480px) {
   .app { padding: 14px 12px 10px; gap: 14px; }
   .tasks { margin: 0 -4px; }
+  .group-head { padding: 4px; }
   .row { gap: 8px; padding: 6px 4px; }
   .score-value { font-size: 38px; }
 }
@@ -219,6 +237,7 @@ button:disabled { cursor: default; }
   .task-title { font-size: 16px; line-height: 22px; padding: 3px 0; }
   .edit { line-height: 22px; }
   .pill { font-size: 14px; padding: 3px 10px; }
+  .group-head { font-size: 13px; padding: 4px 12px; }
   .input { height: 48px; font-size: 15px; }
   .points-input { width: 80px; font-size: 15px; }
   .add-btn { width: 48px; height: 48px; }
