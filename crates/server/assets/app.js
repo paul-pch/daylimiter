@@ -55,8 +55,17 @@
 
   const NEXT = { todo: 'doing', doing: 'done', done: 'todo' };
   const LABEL = { todo: 'À faire', doing: 'En cours', done: 'Fait' };
+  const GROUPS = ['doing', 'todo', 'done']; // ordre d'affichage
 
-  const lib = { scoreColor, verdictText, barPct, ago };
+  /** Regroupe par statut (ordre du fichier conservé dans chaque groupe). */
+  function groupTasks(tasks) {
+    return GROUPS.map((status) => {
+      const items = tasks.filter((t) => t.status === status);
+      return { status, items, points: items.reduce((n, t) => n + t.points, 0) };
+    });
+  }
+
+  const lib = { scoreColor, verdictText, barPct, ago, groupTasks };
   if (typeof module === 'object' && module.exports) module.exports = lib;
   if (typeof document === 'undefined') return;
 
@@ -82,6 +91,7 @@
     done: '<svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="9" fill="#22C55E"/><path d="M6 10.5l2.6 2.5L14 7.5" fill="none" stroke="#0F1115" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     doneDim: '<svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="9" fill="#22C55E" opacity="0.7"/><path d="M6 10.5l2.6 2.5L14 7.5" fill="none" stroke="#0F1115" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     del: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>',
+    chevron: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>',
     lock: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 018 0v4"/></svg>',
   };
 
@@ -124,6 +134,21 @@
     lastUpdate: null,
     error: null, // { message, until }
   };
+
+  // Groupes repliés, mémorisés dans le navigateur (« Fait » replié par défaut).
+  const COLLAPSE_KEY = 'daylimiter.collapsed';
+  const collapsed = (() => {
+    try {
+      const v = JSON.parse(localStorage.getItem(COLLAPSE_KEY));
+      if (v && typeof v === 'object') return v;
+    } catch (_) { /* stockage indisponible */ }
+    return { done: true };
+  })();
+  function toggleGroup(status) {
+    collapsed[status] = !collapsed[status];
+    try { localStorage.setItem(COLLAPSE_KEY, JSON.stringify(collapsed)); } catch (_) { /* idem */ }
+    renderTasks(state.day.date === state.overview.today);
+  }
 
   const hashDate = () => {
     const s = decodeURIComponent(location.hash.slice(1));
@@ -257,11 +282,30 @@
     const { tasks } = state.day;
     if (tasks.length === 0) {
       el.tasks.replaceChildren(
-        h('li', { class: 'empty' }, isToday ? 'Aucune tâche pour l’instant.' : 'Aucune tâche ce jour-là.'),
+        h('p', { class: 'empty' }, isToday ? 'Aucune tâche pour l’instant.' : 'Aucune tâche ce jour-là.'),
       );
       return;
     }
-    el.tasks.replaceChildren(...tasks.map((t) => (isToday ? todayRow(t) : pastRow(t))));
+    const groups = groupTasks(tasks).filter((g) => g.items.length > 0);
+    el.tasks.replaceChildren(...groups.map((g) => {
+      const open = !collapsed[g.status];
+      const listId = `group-${g.status}`;
+      return h('section', { class: `group group-${g.status}${open ? '' : ' collapsed'}` },
+        h('h2', { class: 'group-title' },
+          h('button', {
+            class: 'group-head', type: 'button',
+            'aria-expanded': String(open), 'aria-controls': listId,
+            onclick: () => toggleGroup(g.status),
+          },
+            h('span', { class: 'chevron', icon: ICON.chevron }),
+            h('span', { class: 'group-name' }, LABEL[g.status]),
+            h('span', { class: 'group-meta mono' }, `${g.items.length} · ${g.points} pts`),
+          ),
+        ),
+        h('ul', { class: 'group-list', id: listId, hidden: !open },
+          ...g.items.map((t) => (isToday ? todayRow(t) : pastRow(t)))),
+      );
+    }));
   }
 
   function todayRow(t) {

@@ -26,3 +26,12 @@ test('barPct : échelle 0 → 120', () => {
   assert.strictEqual(barPct(60), 50);
   assert.strictEqual(barPct(200), 100);
 });
+
+test('groupTasks : en cours, à faire, fait ; ordre conservé', () => {
+  const { groupTasks } = require('./app.js');
+  const t = (id, status, points) => ({ id, status, points });
+  const groups = groupTasks([t('a', 'todo', 5), t('b', 'done', 10), t('c', 'doing', 20), t('d', 'todo', 3)]);
+  assert.deepStrictEqual(groups.map((g) => g.status), ['doing', 'todo', 'done']);
+  assert.deepStrictEqual(groups[1].items.map((x) => x.id), ['a', 'd']);
+  assert.deepStrictEqual(groups.map((g) => g.points), [20, 8, 10]);
+});
