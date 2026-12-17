@@ -1,7 +1,9 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use chrono::NaiveDate;
-use daylimiter_core::{Clock, DayView, NewTask, Overview, Result, Store, Task, TaskPatch};
+use daylimiter_core::{
+    Clock, DayView, LaterView, NewTask, Overview, Result, Store, Task, TaskPatch,
+};
 use tokio::sync::broadcast;
 
 /// Point d'entrée unique vers le `Store`, partagé par REST, SSE et MCP.
@@ -57,6 +59,19 @@ impl App {
 
     pub fn update_task(&self, id: &str, patch: TaskPatch) -> Result<Task> {
         self.mutate(|store, today| store.update_task(today, id, patch))
+    }
+
+    pub fn later(&self) -> Result<LaterView> {
+        self.with_store(|store, _| Ok(store.later()))
+            .map(|(v, _)| v)
+    }
+
+    pub fn defer_task(&self, id: &str) -> Result<Task> {
+        self.mutate(|store, today| store.defer_task(today, id))
+    }
+
+    pub fn restore_task(&self, id: &str) -> Result<Task> {
+        self.mutate(|store, today| store.restore_task(today, id))
     }
 
     pub fn delete_task(&self, id: &str) -> Result<Task> {

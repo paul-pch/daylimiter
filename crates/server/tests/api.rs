@@ -288,3 +288,43 @@ async fn day_change_triggers_rollover_and_event() {
     assert_eq!(overview["today"], "2026-12-10");
     assert_eq!(overview["days"][1]["planned"], 40);
 }
+
+#[tokio::test]
+async fn defer_restore_and_rollover() {
+    let h = harness();
+    let a = h.add("Migration CI", 40, "doing").await;
+    let b = h.add("Runbook", 10, "todo").await;
+    let (a, b) = (a["id"].as_str().unwrap(), b["id"].as_str().unwrap());
+
+    let (code, task) = h.call("POST", &format!("/api/tasks/{a}/defer"), None).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(task["status"], "todo");
+    h.call("POST", &format!("/api/tasks/{b}/defer"), None).await;
+
+    let (code, later) = h.call("GET", "/api/later", None).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(later["planned"], 50);
+    let (_, overview) = h.call("GET", "/api/days", None).await;
+    assert_eq!(overview["later"], 2);
+
+    let (code, _) = h
+        .call("POST", &format!("/api/tasks/{b}/restore"), None)
+        .await;
+    assert_eq!(code, StatusCode::OK);
+    let (code, _) = h
+        .call("POST", &format!("/api/tasks/{b}/restore"), None)
+        .await;
+    assert_eq!(code, StatusCode::NOT_FOUND);
+
+    h.clock.set(date(10));
+    let (_, day) = h.call("GET", "/api/days/2026-12-10", None).await;
+    let titles: Vec<_> = day["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["title"].clone())
+        .collect();
+    assert_eq!(titles, vec![json!("Runbook"), json!("Migration CI")]);
+    let (_, later) = h.call("GET", "/api/later", None).await;
+    assert_eq!(later["tasks"], json!([]));
+}

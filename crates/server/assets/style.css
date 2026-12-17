@@ -126,13 +126,29 @@ button:disabled { cursor: default; }
 .row {
   display: flex; align-items: flex-start; gap: 12px; padding: 8px; border-radius: var(--r-row);
 }
-.today .row:hover, .today .row:focus-within { background: var(--hover); }
+.today .row:hover, .today .row:focus-within,
+.later .row:hover, .later .row:focus-within { background: var(--hover); }
 .past .row { padding: 7px 8px; }
 .status-btn, .del, .status-icon {
   width: 28px; height: 28px; flex: none; border: 0; padding: 0; background: transparent;
   display: flex; align-items: center; justify-content: center; border-radius: var(--r-pill);
 }
 .del { color: var(--text-2); opacity: 0; }
+.move-btn {
+  width: 28px; height: 28px; flex: none; border: 0; padding: 0; background: transparent;
+  display: flex; align-items: center; justify-content: center; border-radius: var(--r-pill);
+  color: var(--text-dim);
+}
+.move-btn:hover { color: var(--accent); background: var(--hover); }
+.move-spacer { width: 28px; flex: none; }
+.group-head.static { cursor: default; }
+.group-head.static:hover { color: var(--text-2); }
+.nav { position: relative; }
+.nav[data-count]:not([data-count=""])::after {
+  content: attr(data-count); position: absolute; top: -6px; right: -6px;
+  min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px;
+  background: var(--accent); color: #FFF; font: 600 10px/16px var(--mono); text-align: center;
+}
 .row:hover .del, .row:focus-within .del { opacity: 1; }
 .del:hover { color: var(--text); }
 .task-title {

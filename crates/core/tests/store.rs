@@ -195,3 +195,65 @@ fn unknown_version_is_refused() {
         })
     ));
 }
+
+#[test]
+fn defer_restore_and_next_day_rollover() {
+    let (_dir, mut store) = temp_store();
+    let a = store
+        .add_task(date(9), new("A", 30, Status::Doing))
+        .unwrap();
+    let b = store.add_task(date(9), new("B", 10, Status::Todo)).unwrap();
+    let c = store.add_task(date(9), new("C", 5, Status::Todo)).unwrap();
+
+    // Reporter : sort du jour, statut remis à todo, même id.
+    let deferred = store.defer_task(date(9), &a.id).unwrap();
+    assert_eq!(
+        (deferred.id.as_str(), deferred.status),
+        (a.id.as_str(), Status::Todo)
+    );
+    store.defer_task(date(9), &b.id).unwrap();
+    assert_eq!(store.day(date(9), date(9)).unwrap().planned, 5);
+    assert_eq!(store.later().planned, 40);
+    assert_eq!(store.overview(date(9)).later, 2);
+
+    // Remettre sur aujourd'hui.
+    store.restore_task(date(9), &b.id).unwrap();
+    assert_eq!(store.later().tasks.len(), 1);
+    assert!(matches!(
+        store.restore_task(date(9), &b.id),
+        Err(Error::LaterTaskNotFound(_))
+    ));
+
+    // Jour passé : non reportable.
+    store.ensure_today(date(10)).unwrap();
+    assert!(matches!(
+        store.defer_task(date(10), &c.id),
+        Err(Error::NotEditable { .. })
+    ));
+
+    // Le 10 : tâches ouvertes du 9 (C, B) + toute la file plus tard (A).
+    let titles: Vec<_> = store
+        .day(date(10), date(10))
+        .unwrap()
+        .tasks
+        .into_iter()
+        .map(|t| t.title)
+        .collect();
+    assert_eq!(titles, vec!["C", "B", "A"]);
+    assert!(store.later().tasks.is_empty());
+}
+
+#[test]
+fn delete_from_later_and_persistence() {
+    let (dir, mut store) = temp_store();
+    let a = store.add_task(date(9), new("A", 30, Status::Todo)).unwrap();
+    let b = store.add_task(date(9), new("B", 10, Status::Todo)).unwrap();
+    store.defer_task(date(9), &a.id).unwrap();
+    store.defer_task(date(9), &b.id).unwrap();
+    store.delete_task(date(9), &b.id).unwrap();
+
+    let reopened = Store::open(dir.path().join("sub").join("tasks.json")).unwrap();
+    let later = reopened.later();
+    assert_eq!(later.tasks.len(), 1);
+    assert_eq!(later.tasks[0].id, a.id);
+}

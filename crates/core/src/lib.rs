@@ -19,4 +19,4 @@ pub use rules::{
     purge, rollover, trend, validate_points, verdict,
 };
 pub use store::{NewTask, Store, TaskPatch, default_data_path};
-pub use view::{DaySummary, DayView, Overview};
+pub use view::{DaySummary, DayView, LaterView, Overview};

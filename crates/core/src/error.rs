@@ -32,6 +32,9 @@ pub enum Error {
     #[error("tâche `{0}` introuvable (list_tasks donne les ids du jour)")]
     TaskNotFound(String),
 
+    #[error("tâche `{0}` introuvable dans « plus tard » (list_later donne les ids)")]
+    LaterTaskNotFound(String),
+
     #[error("aucune donnée pour le {0}")]
     DayNotFound(NaiveDate),
 
@@ -73,7 +76,9 @@ pub enum Error {
 impl Error {
     pub fn kind(&self) -> ErrorKind {
         match self {
-            Error::TaskNotFound(_) | Error::DayNotFound(_) => ErrorKind::NotFound,
+            Error::TaskNotFound(_) | Error::LaterTaskNotFound(_) | Error::DayNotFound(_) => {
+                ErrorKind::NotFound
+            }
             Error::NotEditable { .. } => ErrorKind::ReadOnly,
             Error::InvalidPoints(_) | Error::EmptyTitle | Error::InvalidInput(_) => {
                 ErrorKind::InvalidInput

@@ -12,7 +12,8 @@ pub const RETENTION_DAYS: u64 = 14;
 pub const ACCURACY_TOLERANCE: u32 = 5;
 
 /// Crée le bloc `today` s'il n'existe pas, en y copiant (avec un nouvel id)
-/// les tâches non terminées du jour existant le plus récent avant `today`.
+/// les tâches non terminées du jour existant le plus récent avant `today`,
+/// puis en y déplaçant toutes les tâches « plus tard » (file vidée).
 /// Le bloc d'origine n'est pas modifié. Retourne `true` si `today` a été créé.
 pub fn rollover(data: &mut Data, today: NaiveDate) -> bool {
     if data.days.contains_key(&today) {
@@ -33,13 +34,15 @@ pub fn rollover(data: &mut Data, today: NaiveDate) -> bool {
         .unwrap_or_default();
 
     let mut taken = data.all_ids();
-    let tasks = carried
+    let mut tasks: Vec<Task> = carried
         .into_iter()
         .map(|t| Task {
             id: id::generate(&mut taken),
             ..t
         })
         .collect();
+    // Déplacées (pas copiées) : elles gardent leur id.
+    tasks.append(&mut data.later);
 
     data.days.insert(today, Day { tasks });
     true
@@ -217,6 +220,33 @@ mod tests {
         }
         // Bloc d'origine intact.
         assert_eq!(data.days[&date(4)], friday);
+        assert!(data.validate().is_ok());
+    }
+
+    #[test]
+    fn rollover_brings_back_all_later_tasks() {
+        let mut data = Data::default();
+        data.days.insert(
+            date(3),
+            Day {
+                tasks: vec![task("open01", 10, Status::Doing)],
+            },
+        );
+        data.later = vec![
+            task("late01", 20, Status::Todo),
+            task("late02", 5, Status::Todo),
+        ];
+
+        assert!(rollover(&mut data, date(4)));
+
+        let ids: Vec<_> = data.days[&date(4)]
+            .tasks
+            .iter()
+            .map(|t| t.title.as_str())
+            .collect();
+        assert_eq!(ids, vec!["t-open01", "t-late01", "t-late02"]);
+        assert!(data.later.is_empty());
+        assert_eq!(data.find_task("late01").unwrap().0, date(4));
         assert!(data.validate().is_ok());
     }
 
