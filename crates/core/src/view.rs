@@ -28,4 +28,13 @@ pub struct Overview {
     pub today: NaiveDate,
     pub days: Vec<DaySummary>,
     pub trend: Trend,
+    /// Nombre de tâches reportées « plus tard ».
+    pub later: usize,
+}
+
+/// File « plus tard » (REST `GET /api/later`, MCP `list_later`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LaterView {
+    pub planned: u32,
+    pub tasks: Vec<Task>,
 }

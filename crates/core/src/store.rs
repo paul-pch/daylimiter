@@ -10,7 +10,7 @@ use crate::error::{Error, Result};
 use crate::id;
 use crate::model::{Data, FORMAT_VERSION, Status, Task};
 use crate::rules::{normalize_title, purge, rollover, trend, validate_points};
-use crate::view::{DaySummary, DayView, Overview};
+use crate::view::{DaySummary, DayView, LaterView, Overview};
 
 const APP_DIR: &str = "daylimiter";
 const FILE_NAME: &str = "tasks.json";
@@ -123,8 +123,44 @@ impl Store {
         })
     }
 
+    /// Reporte une tâche du jour « à plus tard » (statut remis à `todo`).
+    pub fn defer_task(&mut self, today: NaiveDate, id: &str) -> Result<Task> {
+        self.mutate(today, |data| {
+            let mut task = take_today_task(data, today, id)?;
+            task.status = Status::Todo;
+            data.later.push(task.clone());
+            Ok(task)
+        })
+    }
+
+    /// Remet une tâche « plus tard » sur le jour courant.
+    pub fn restore_task(&mut self, today: NaiveDate, id: &str) -> Result<Task> {
+        self.mutate(today, |data| {
+            let i = data
+                .later
+                .iter()
+                .position(|t| t.id == id)
+                .ok_or_else(|| Error::LaterTaskNotFound(id.to_owned()))?;
+            let task = data.later.remove(i);
+            data.days.entry(today).or_default().tasks.push(task.clone());
+            Ok(task)
+        })
+    }
+
+    /// File « plus tard ».
+    pub fn later(&self) -> LaterView {
+        LaterView {
+            planned: self.data.later.iter().map(|t| t.points).sum(),
+            tasks: self.data.later.clone(),
+        }
+    }
+
+    /// Supprime une tâche du jour ou de la file « plus tard ».
     pub fn delete_task(&mut self, today: NaiveDate, id: &str) -> Result<Task> {
         self.mutate(today, |data| {
+            if let Some(i) = data.later.iter().position(|t| t.id == id) {
+                return Ok(data.later.remove(i));
+            }
             let removed = today_task(data, today, id)?.clone();
             data.days
                 .get_mut(&today)
@@ -162,6 +198,7 @@ impl Store {
                 })
                 .collect(),
             trend: trend(&self.data, today),
+            later: self.data.later.len(),
         }
     }
 
@@ -226,6 +263,18 @@ fn sibling(path: &Path, suffix: &str) -> PathBuf {
     let mut name: OsString = path.file_name().unwrap_or_default().to_owned();
     name.push(suffix);
     path.with_file_name(name)
+}
+
+/// Retire la tâche `id` de `today` et la renvoie.
+fn take_today_task(data: &mut Data, today: NaiveDate, id: &str) -> Result<Task> {
+    today_task(data, today, id)?;
+    let tasks = &mut data
+        .days
+        .get_mut(&today)
+        .expect("today_task garantit le bloc")
+        .tasks;
+    let i = tasks.iter().position(|t| t.id == id).expect("présente");
+    Ok(tasks.remove(i))
 }
 
 /// Tâche `id` de `today`, ou erreur explicite (inconnue / jour passé).

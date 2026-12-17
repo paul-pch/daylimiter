@@ -74,6 +74,7 @@
   const $ = (id) => document.getElementById(id);
   const el = {
     app: document.querySelector('.app'),
+    scoreCard: document.querySelector('.score-card'),
     prev: $('prev'), next: $('next'),
     title: $('day-title'), sub: $('day-sub'),
     score: $('score'), planned: $('planned'),
@@ -92,6 +93,8 @@
     doneDim: '<svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="9" fill="#22C55E" opacity="0.7"/><path d="M6 10.5l2.6 2.5L14 7.5" fill="none" stroke="#0F1115" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     del: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>',
     chevron: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>',
+    defer: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>',
+    restore: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M11 6l-6 6 6 6"/></svg>',
     lock: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 018 0v4"/></svg>',
   };
 
@@ -129,6 +132,7 @@
   const state = {
     overview: null,
     day: null,
+    later: null, // file « plus tard » si affichée, sinon null
     editing: false,
     connected: false,
     lastUpdate: null,
@@ -149,6 +153,9 @@
     try { localStorage.setItem(COLLAPSE_KEY, JSON.stringify(collapsed)); } catch (_) { /* idem */ }
     renderTasks(state.day.date === state.overview.today);
   }
+
+  const LATER_HASH = 'plus-tard';
+  const isLaterHash = () => location.hash.slice(1) === LATER_HASH;
 
   const hashDate = () => {
     const s = decodeURIComponent(location.hash.slice(1));
@@ -185,6 +192,14 @@
     inflight = (async () => {
       try {
         const overview = await api('GET', '/api/days');
+        if (isLaterHash()) {
+          const later = await api('GET', '/api/later');
+          const day = await api('GET', `/api/days/${overview.today}`);
+          Object.assign(state, { overview, day, later, lastUpdate: Date.now() });
+          render();
+          return;
+        }
+        state.later = null;
         const wanted = hashDate();
         const known = wanted && overview.days.some((d) => d.date === wanted);
         if (wanted && !known) {
@@ -229,14 +244,25 @@
     refresh();
   }
 
+  function showLater() {
+    history.pushState(null, '', `#${LATER_HASH}`);
+    refresh();
+  }
+
   // ---------------------------------------------------------------- rendu
 
   function render() {
     const { overview, day } = state;
     if (!overview || !day) return;
+    if (state.later) {
+      renderLater();
+      return;
+    }
     const isToday = day.date === overview.today;
     el.app.classList.toggle('today', isToday);
     el.app.classList.toggle('past', !isToday);
+    el.app.classList.remove('later');
+    el.scoreCard.hidden = false;
 
     renderHeader(isToday);
     renderScore();
@@ -259,7 +285,11 @@
     const dates = overview.days.map((d) => d.date);
     const i = dates.indexOf(day.date);
     el.prev.disabled = i <= 0;
-    el.next.disabled = isToday || i < 0 || i >= dates.length - 1;
+    el.prev.setAttribute('aria-label', 'Jour précédent');
+    // Depuis aujourd'hui, › ouvre la file « plus tard ».
+    el.next.disabled = !isToday && (i < 0 || i >= dates.length - 1);
+    el.next.setAttribute('aria-label', isToday ? `Plus tard (${overview.later} tâches)` : 'Jour suivant');
+    el.next.dataset.count = isToday && overview.later > 0 ? overview.later : '';
     document.title = isToday ? `${day.score} / 100 · Daylimiter` : `${longDate(day.date)} · Daylimiter`;
   }
 
@@ -332,6 +362,59 @@
       }),
       title,
       pill,
+      t.status === 'done' ? h('span', { class: 'move-spacer' }) : h('button', {
+        class: 'move-btn', type: 'button', icon: ICON.defer,
+        title: 'Reporter à plus tard',
+        'aria-label': `Reporter « ${t.title} » à plus tard`,
+        onclick: () => mutate('POST', `/api/tasks/${t.id}/defer`),
+      }),
+      h('button', {
+        class: 'del', type: 'button', icon: ICON.del, 'aria-label': `Supprimer « ${t.title} »`,
+        onclick: () => mutate('DELETE', `/api/tasks/${t.id}`),
+      }),
+    );
+  }
+
+  // ---------------------------------------------------------------- plus tard
+
+  function renderLater() {
+    const { tasks, planned } = state.later;
+    el.app.classList.remove('today', 'past');
+    el.app.classList.add('later');
+    el.title.textContent = 'Plus tard';
+    el.sub.textContent = 'Revient sur la journée au prochain jour';
+    el.prev.disabled = false;
+    el.prev.setAttribute('aria-label', "Retour à aujourd'hui");
+    el.next.disabled = true;
+    el.next.dataset.count = '';
+    el.next.setAttribute('aria-label', 'Jour suivant');
+    document.title = 'Plus tard · Daylimiter';
+    el.scoreCard.hidden = true;
+    el.add.hidden = true;
+    el.history.hidden = true;
+    if (!state.editing) {
+      el.tasks.replaceChildren(tasks.length === 0
+        ? h('p', { class: 'empty' }, 'Rien de reporté. La flèche → sur une tâche du jour la met ici.')
+        : h('section', { class: 'group' },
+          h('h2', { class: 'group-title' },
+            h('span', { class: 'group-head static' },
+              h('span', { class: 'group-name' }, 'Reportées'),
+              h('span', { class: 'group-meta mono' }, `${tasks.length} · ${planned} pts`))),
+          h('ul', { class: 'group-list' }, ...tasks.map(laterRow))));
+    }
+    renderFooter();
+  }
+
+  function laterRow(t) {
+    return h('li', { class: 'row is-todo' },
+      h('button', {
+        class: 'move-btn', type: 'button', icon: ICON.restore,
+        title: "Remettre sur aujourd'hui",
+        'aria-label': `Remettre « ${t.title} » sur aujourd'hui`,
+        onclick: () => mutate('POST', `/api/tasks/${t.id}/restore`),
+      }),
+      h('span', { class: 'task-title', title: t.title }, t.title),
+      h('span', { class: 'pill' }, String(t.points)),
       h('button', {
         class: 'del', type: 'button', icon: ICON.del, 'aria-label': `Supprimer « ${t.title} »`,
         onclick: () => mutate('DELETE', `/api/tasks/${t.id}`),
@@ -489,11 +572,19 @@
   // ---------------------------------------------------------------- navigation
 
   el.prev.addEventListener('click', () => {
+    if (state.later) {
+      navigate(state.overview.today);
+      return;
+    }
     const dates = state.overview.days.map((d) => d.date);
     const i = dates.indexOf(state.day.date);
     if (i > 0) navigate(dates[i - 1]);
   });
   el.next.addEventListener('click', () => {
+    if (!state.later && state.day.date === state.overview.today) {
+      showLater();
+      return;
+    }
     const dates = state.overview.days.map((d) => d.date);
     const i = dates.indexOf(state.day.date);
     if (i >= 0 && i < dates.length - 1) navigate(dates[i + 1]);

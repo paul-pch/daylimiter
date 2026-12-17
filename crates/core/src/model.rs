@@ -105,6 +105,10 @@ pub struct Data {
     pub version: u32,
     #[serde(default)]
     pub days: BTreeMap<NaiveDate, Day>,
+    /// Tâches reportées « à plus tard », sans date : elles reviennent toutes
+    /// sur le jour courant au prochain rollover.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub later: Vec<Task>,
 }
 
 impl Default for Data {
@@ -112,6 +116,7 @@ impl Default for Data {
         Self {
             version: FORMAT_VERSION,
             days: BTreeMap::new(),
+            later: Vec::new(),
         }
     }
 }
@@ -127,7 +132,9 @@ impl Data {
     pub(crate) fn all_ids(&self) -> HashSet<String> {
         self.days
             .values()
-            .flat_map(|d| d.tasks.iter().map(|t| t.id.clone()))
+            .flat_map(|d| d.tasks.iter())
+            .chain(&self.later)
+            .map(|t| t.id.clone())
             .collect()
     }
 
@@ -145,6 +152,17 @@ impl Data {
                 if task.title.trim().is_empty() {
                     return Err(format!("tâche `{}` ({date}) : titre vide", task.id));
                 }
+            }
+        }
+        for task in &self.later {
+            if !seen.insert(task.id.as_str()) {
+                return Err(format!("id `{}` dupliqué (plus tard)", task.id));
+            }
+            if task.points == 0 {
+                return Err(format!("tâche `{}` (plus tard) : points à 0", task.id));
+            }
+            if task.title.trim().is_empty() {
+                return Err(format!("tâche `{}` (plus tard) : titre vide", task.id));
             }
         }
         Ok(())

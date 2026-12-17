@@ -19,7 +19,9 @@ et sont une estimation de l'utilisateur : ne les invente pas, demande-les s'ils 
 pas connus. Le score du jour est la somme des points des tâches `done` ; l'objectif est \
 d'atteindre exactement 100. Seules les tâches du jour sont modifiables, les jours passés \
 sont en lecture seule. Mets à jour le statut des tâches au fil du travail \
-(todo → doing → done).";
+(todo → doing → done). Une tâche peut être reportée « à plus tard » (defer_task) : \
+la file « plus tard » n'a pas de date et revient entièrement sur le jour courant \
+au changement de jour.";
 
 /// Endpoint `/mcp` (streamable HTTP). Une instance par session, toutes
 /// partagent le même `App`.
@@ -87,6 +89,12 @@ pub struct DeleteTaskParams {
     pub id: String,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct TaskIdParams {
+    /// Id de la tâche (6 caractères).
+    pub id: String,
+}
+
 #[derive(Clone)]
 pub struct DaylimiterMcp {
     app: App,
@@ -139,10 +147,31 @@ impl DaylimiterMcp {
     }
 
     #[tool(
-        description = "Supprime une tâche du jour courant. Les tâches des jours passés sont en lecture seule."
+        description = "Supprime une tâche du jour courant ou de la file « plus tard ». Les tâches des jours passés sont en lecture seule."
     )]
     pub async fn delete_task(&self, Parameters(p): Parameters<DeleteTaskParams>) -> CallToolResult {
         respond(self.app.delete_task(&p.id).map(|_| json!({ "ok": true })))
+    }
+
+    #[tool(
+        description = "Reporte une tâche du jour courant « à plus tard » : elle sort du jour (et de son `planned`), repasse en `todo` et reviendra sur le jour courant au prochain changement de jour."
+    )]
+    pub async fn defer_task(&self, Parameters(p): Parameters<TaskIdParams>) -> CallToolResult {
+        respond(self.app.defer_task(&p.id))
+    }
+
+    #[tool(
+        description = "Remet une tâche de la file « plus tard » sur le jour courant (ids via list_later)."
+    )]
+    pub async fn restore_task(&self, Parameters(p): Parameters<TaskIdParams>) -> CallToolResult {
+        respond(self.app.restore_task(&p.id))
+    }
+
+    #[tool(
+        description = "Liste la file « plus tard » : tâches reportées sans date, avec `planned` (somme de leurs points). Elles reviennent toutes sur le jour courant au changement de jour."
+    )]
+    pub async fn list_later(&self) -> CallToolResult {
+        respond(self.app.later())
     }
 
     #[tool(

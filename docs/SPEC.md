@@ -108,10 +108,17 @@ Claude Code (Win ou WSL) ──┘                                            �
 
 ### 6.1 Rollover
 Si `today` n'existe pas : créer le bloc, y copier (nouvel id) les tâches `todo`/`doing` du jour
-existant le plus récent avant `today` ; bloc d'origine inchangé.
+existant le plus récent avant `today` ; bloc d'origine inchangé. Puis y **déplacer** toutes les
+tâches de la file « plus tard » (même id), qui est vidée.
 
 Déclenché au démarrage, avant toute lecture ou mutation (REST et MCP), et par une tâche de fond
 chaque minute (→ événement SSE). `today` vient d'un trait `Clock` injectable.
+
+### 6.1 bis Plus tard
+File `later` sans date (champ racine de `tasks.json`, absent si vide). Reporter une tâche du jour
+la retire du jour (et de son `planned`) et la remet en `todo` ; elle peut être remise sur le jour
+ou supprimée. Toute la file revient sur le jour courant au rollover : le matin, on re-reporte ce
+qu'on ne garde pas. Non concernée par la rétention.
 
 ### 6.2 Rétention
 14 derniers jours calendaires (today inclus), purge à chaque écriture.
@@ -136,11 +143,14 @@ Base `http://127.0.0.1:7420`.
 |---|---|---|---|
 | GET | `/` | — | index.html |
 | GET | `/assets/*` | — | JS, CSS, polices |
-| GET | `/api/days` | — | `{ today, days: [{date, score, planned}], trend: {avg_gap, on_target, total} }` |
+| GET | `/api/days` | — | `{ today, days: [{date, score, planned}], trend: {avg_gap, on_target, total}, later }` (`later` = nb de tâches reportées) |
 | GET | `/api/days/{date}` | — | `{ date, readonly, score, planned, tasks }` |
 | POST | `/api/tasks` | `{ title, points, status? }` | `201` + tâche |
 | PATCH | `/api/tasks/{id}` | `{ title?, points?, status? }` | tâche |
-| DELETE | `/api/tasks/{id}` | — | `204` |
+| DELETE | `/api/tasks/{id}` | — | `204` (tâche du jour ou de « plus tard ») |
+| POST | `/api/tasks/{id}/defer` | — | tâche (déplacée vers « plus tard ») |
+| POST | `/api/tasks/{id}/restore` | — | tâche (remise sur le jour) |
+| GET | `/api/later` | — | `{ planned, tasks }` |
 | GET | `/api/events` | — | SSE |
 | GET | `/healthz` | — | `200 ok` |
 
@@ -153,7 +163,8 @@ keep-alive 15 s ; flux fermé à l'arrêt du serveur.
 ## 8. MCP
 
 `/mcp`, streamable HTTP, `rmcp` 3. Tools : `list_tasks(date?)`, `add_task(title, points, status?)`,
-`update_task(id, title?, points?, status?)`, `delete_task(id)`, `list_days()`. Erreurs métier
+`update_task(id, title?, points?, status?)`, `delete_task(id)`, `list_days()`, `defer_task(id)`,
+`restore_task(id)`, `list_later()`. Erreurs métier
 renvoyées en résultat d'outil `isError: true` avec le JSON `{ error, message }` (mêmes codes que REST).
 
 ```
@@ -180,6 +191,9 @@ Maquette : https://claude.ai/artifact/MgQ1u1BXxcTgUeToWgAWAN.
 - Tâches groupées par statut : **En cours** (surlignées), **À faire**, **Fait** ; ordre du fichier
   conservé dans chaque groupe ; en-tête de groupe = nombre + total de points, cliquable pour
   replier ; état mémorisé dans `localStorage` (`daylimiter.collapsed`), « Fait » replié par défaut.
+- **Plus tard** : flèche → sur chaque tâche ouverte du jour (reporter) ; › depuis aujourd'hui ouvre
+  la vue « Plus tard » (`/#plus-tard`, pastille = nombre de tâches) avec ← (remettre sur
+  aujourd'hui) et suppression.
 - Jour affiché dans le hash (`/#2026-12-08`) ; sans hash : today.
 
 ## 10. Configuration & exploitation

@@ -5,7 +5,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use daylimiter_core::{
-    DayView, Error, ErrorKind, NewTask, Overview, Status, Task, TaskPatch, parse_date, parse_status,
+    DayView, Error, ErrorKind, LaterView, NewTask, Overview, Status, Task, TaskPatch, parse_date,
+    parse_status,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -18,6 +19,27 @@ pub fn router() -> Router<App> {
         .route("/days/{date}", get(get_day))
         .route("/tasks", post(create_task))
         .route("/tasks/{id}", patch(update_task).delete(delete_task))
+        .route("/tasks/{id}/defer", post(defer_task))
+        .route("/tasks/{id}/restore", post(restore_task))
+        .route("/later", get(list_later))
+}
+
+async fn list_later(State(app): State<App>) -> Result<Json<LaterView>, ApiError> {
+    Ok(Json(app.later()?))
+}
+
+async fn defer_task(
+    State(app): State<App>,
+    Path(id): Path<String>,
+) -> Result<Json<Task>, ApiError> {
+    Ok(Json(app.defer_task(&id)?))
+}
+
+async fn restore_task(
+    State(app): State<App>,
+    Path(id): Path<String>,
+) -> Result<Json<Task>, ApiError> {
+    Ok(Json(app.restore_task(&id)?))
 }
 
 async fn list_days(State(app): State<App>) -> Result<Json<Overview>, ApiError> {
