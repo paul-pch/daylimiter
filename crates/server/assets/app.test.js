@@ -35,3 +35,18 @@ test('groupTasks : en cours, à faire, fait ; ordre conservé', () => {
   assert.deepStrictEqual(groups[1].items.map((x) => x.id), ['a', 'd']);
   assert.deepStrictEqual(groups.map((g) => g.points), [20, 8, 10]);
 });
+
+test('scoreColor : paliers assombris en thème clair', () => {
+  assert.strictEqual(scoreColor(0, 'light'), 'hsl(217, 91%, 48%)');
+  assert.strictEqual(scoreColor(100, 'light'), 'hsl(142, 71%, 33%)');
+  assert.strictEqual(scoreColor(150, 'light'), 'hsl(0, 74%, 48%)');
+  assert.strictEqual(scoreColor(50), scoreColor(50, 'dark'));
+});
+
+test('resolveTheme : auto suit le système', () => {
+  const { resolveTheme } = require('./app.js');
+  assert.strictEqual(resolveTheme('auto', true), 'light');
+  assert.strictEqual(resolveTheme('auto', false), 'dark');
+  assert.strictEqual(resolveTheme('dark', true), 'dark');
+  assert.strictEqual(resolveTheme('light', false), 'light');
+});
