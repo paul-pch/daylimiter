@@ -11,14 +11,23 @@
   // ---------------------------------------------------------------- pur
 
   // Paliers HSL : 0 bleu → 100 vert → 120 rouge (via jaune/orange).
-  const STOPS = [
-    [0, [217, 91, 60]],
-    [100, [142, 71, 45]],
-    [120, [0, 84, 60]],
-  ];
+  // En clair, paliers assombris pour rester lisibles sur fond blanc.
+  const STOPS_BY_THEME = {
+    dark: [
+      [0, [217, 91, 60]],
+      [100, [142, 71, 45]],
+      [120, [0, 84, 60]],
+    ],
+    light: [
+      [0, [217, 91, 48]],
+      [100, [142, 71, 33]],
+      [120, [0, 74, 48]],
+    ],
+  };
 
   /** Couleur du score, interpolée linéairement en HSL entre deux paliers. */
-  function scoreColor(score) {
+  function scoreColor(score, theme = 'dark') {
+    const STOPS = STOPS_BY_THEME[theme] || STOPS_BY_THEME.dark;
     const s = Math.max(0, score);
     if (s >= STOPS[STOPS.length - 1][0]) return hsl(STOPS[STOPS.length - 1][1]);
     const i = STOPS.findIndex(([at], k) => s >= at && s < STOPS[k + 1][0]);
@@ -65,7 +74,13 @@
     });
   }
 
-  const lib = { scoreColor, verdictText, barPct, ago, groupTasks };
+  /** Thème effectif : `auto` suit le système. */
+  function resolveTheme(mode, systemPrefersLight) {
+    if (mode === 'light' || mode === 'dark') return mode;
+    return systemPrefersLight ? 'light' : 'dark';
+  }
+
+  const lib = { scoreColor, verdictText, barPct, ago, groupTasks, resolveTheme };
   if (typeof module === 'object' && module.exports) module.exports = lib;
   if (typeof document === 'undefined') return;
 
@@ -84,13 +99,14 @@
     add: $('add'), newTitle: $('new-title'), newPoints: $('new-points'), addBtn: $('add-btn'),
     history: $('history'), trend: $('trend'), chart: $('chart'),
     foot: document.querySelector('.foot'), dot: $('dot'), status: $('status'),
+    themeSwitch: $('theme-switch'),
   };
 
   const ICON = {
-    todo: '<svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8" fill="none" stroke="#5A6070" stroke-width="2"/></svg>',
-    doing: '<svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8" fill="none" stroke="#F5A524" stroke-width="2"/><path d="M10 2 A8 8 0 0 1 10 18 Z" fill="#F5A524"/></svg>',
-    done: '<svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="9" fill="#22C55E"/><path d="M6 10.5l2.6 2.5L14 7.5" fill="none" stroke="#0F1115" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-    doneDim: '<svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="9" fill="#22C55E" opacity="0.7"/><path d="M6 10.5l2.6 2.5L14 7.5" fill="none" stroke="#0F1115" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    todo: '<svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8" fill="none" stroke="var(--icon)" stroke-width="2"/></svg>',
+    doing: '<svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8" fill="none" stroke="var(--doing)" stroke-width="2"/><path d="M10 2 A8 8 0 0 1 10 18 Z" fill="var(--doing)"/></svg>',
+    done: '<svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="9" fill="var(--done)"/><path d="M6 10.5l2.6 2.5L14 7.5" fill="none" stroke="var(--on-done)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    doneDim: '<svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="9" fill="var(--done)" opacity="0.7"/><path d="M6 10.5l2.6 2.5L14 7.5" fill="none" stroke="var(--on-done)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     del: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>',
     chevron: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>',
     defer: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>',
@@ -152,6 +168,36 @@
     collapsed[status] = !collapsed[status];
     try { localStorage.setItem(COLLAPSE_KEY, JSON.stringify(collapsed)); } catch (_) { /* idem */ }
     renderTasks(state.day.date === state.overview.today);
+  }
+
+  // Thème : auto | light | dark, mémorisé ; data-theme déjà posé par le script de tête.
+  const THEME_KEY = 'daylimiter.theme';
+  const systemLight = window.matchMedia('(prefers-color-scheme: light)');
+  const theme = {
+    mode: (() => {
+      try {
+        const v = localStorage.getItem(THEME_KEY);
+        if (v === 'light' || v === 'dark') return v;
+      } catch (_) { /* stockage indisponible */ }
+      return 'auto';
+    })(),
+    current: 'dark',
+  };
+  function applyTheme() {
+    theme.current = resolveTheme(theme.mode, systemLight.matches);
+    document.documentElement.dataset.theme = theme.current;
+    for (const b of el.themeSwitch.querySelectorAll('button')) {
+      b.setAttribute('aria-checked', String(b.dataset.mode === theme.mode));
+    }
+    render();
+  }
+  function setTheme(mode) {
+    theme.mode = mode;
+    try {
+      if (mode === 'auto') localStorage.removeItem(THEME_KEY);
+      else localStorage.setItem(THEME_KEY, mode);
+    } catch (_) { /* idem */ }
+    applyTheme();
   }
 
   const LATER_HASH = 'plus-tard';
@@ -295,7 +341,7 @@
 
   function renderScore() {
     const { day } = state;
-    const color = scoreColor(day.score);
+    const color = scoreColor(day.score, theme.current);
     el.score.textContent = day.score;
     el.score.style.color = color;
     el.planned.textContent = day.planned;
@@ -502,7 +548,7 @@
       h('span', { class: 'chart-line-label', style: { bottom: `${y100 + 3}px` } }, '100'),
       ...overview.days.map((d) => {
         const live = d.date === overview.today;
-        const color = scoreColor(d.score);
+        const color = scoreColor(d.score, theme.current);
         const barH = Math.max(2, Math.round((Math.min(d.score, CHART_MAX) / CHART_MAX) * barArea));
         return h('button', {
           type: 'button',
@@ -606,6 +652,15 @@
       renderFooter();
     });
   }
+
+  el.themeSwitch.addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-mode]');
+    if (b) setTheme(b.dataset.mode);
+  });
+  systemLight.addEventListener('change', () => {
+    if (theme.mode === 'auto') applyTheme();
+  });
+  applyTheme();
 
   setInterval(renderFooter, 1000);
   connect();

@@ -127,6 +127,7 @@ qu'on ne garde pas. Non concernée par la rétention.
 - `score = Σ points done`, `planned = Σ points`.
 - Couleur HSL interpolée linéairement (côté front, `scoreColor` dans `app.js`) :
   0 → `hsl(217, 91%, 60%)`, 100 → `hsl(142, 71%, 45%)`, ≥ 120 → `hsl(0, 84%, 60%)`.
+  Thème clair : 0 → `hsl(217, 91%, 48%)`, 100 → `hsl(142, 71%, 33%)`, ≥ 120 → `hsl(0, 74%, 48%)`.
 
 ### 6.4 Jours passés
 Lecture seule (REST et MCP).
@@ -181,6 +182,12 @@ Maquette : https://claude.ai/artifact/MgQ1u1BXxcTgUeToWgAWAN.
 - Tokens : fond `#0F1115`, surface `#171A21` (bordures `#222632` / `#262B36`), survol `#1C2029`,
   piste `#252A35`, texte `#E6E8EE` / `#8A90A0`, en cours `#F5A524`, fait `#22C55E`,
   accent `#3B82F6` ; rayons 14 / 10 / 8 / 6 px.
+- **Thème clair** (`:root[data-theme=light]`, mêmes variables) : fond `#F5F6F8`, surface `#FFFFFF`
+  (bordures `#E3E6EB` / `#D5DAE1`), texte `#151922` / `#5A6273`, en cours `#C27803` (titre de groupe
+  `#9A5B00`), fait `#16A34A`, accent `#2563EB` ; contrastes ≥ 4,5:1 (texte) et ≥ 3:1 (icônes) sur
+  blanc. Sélecteur Auto / Clair / Sombre dans le pied (Auto par défaut, suit
+  `prefers-color-scheme` en direct) ; choix dans `localStorage` (`daylimiter.theme`) ; `data-theme`
+  posé par un script en tête de page avant le premier rendu (pas de flash).
 - Polices Inter + JetBrains Mono (woff2 embarqués, OFL). Icônes SVG inline.
 - **Aujourd'hui** : en-tête (‹, date longue FR, « Aujourd'hui », › désactivé), carte score
   (44 px mono coloré, prévu, barre 0→120 avec repère 100 et triangle prévu, verdict, `done/total`),
